@@ -1,11 +1,11 @@
 #!/bin/bash
 # 把 GPT-2 模型和字表（约 116 MB，不进 git）下载到 nova-lm/model/，已经有就不下载。
-# 来源是 nova-ime/nova-model 的最新 Release，按 SHA256SUMS 校验。
+# 来源是 nova-ime/nova-model 的 v1 Release，按 SHA256SUMS 校验。不用 latest：那里还会发语音包等别的东西。
 # NOVA_LM_DIR 换下载目录，NOVA_MODEL_URL 换下载地址。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LM="${NOVA_LM_DIR:-$ROOT/nova-lm/model}"
-MODEL_URL="${NOVA_MODEL_URL:-https://github.com/nova-ime/nova-model/releases/latest/download}"
+MODEL_URL="${NOVA_MODEL_URL:-https://github.com/nova-ime/nova-model/releases/download/v1}"
 if [ -f "$LM/gpt2.gguf" ] && [ -f "$LM/charmap.tsv" ]; then
   :
 else

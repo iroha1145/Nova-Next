@@ -47,8 +47,10 @@ jobs:
         shell: bash
         run: git submodule update --init --depth 1 nova-windows/librime nova-windows/plum
 
-      - name: Cache pinned dependencies
-        uses: actions/cache@v4
+      # Saved right after the build, so a failure further down does not cost it.
+      - name: Restore pinned dependencies
+        id: deps
+        uses: actions/cache/restore@v4
         with:
           path: |
             C:\nova\dl
@@ -78,6 +80,17 @@ jobs:
           NOVA_APP_VERSION: ${{ steps.meta.outputs.core }}
           NOVA_SKIP_NSIS: '1'
         run: call "%NOVA_ROOT%\nova-windows\nova\win-setup\setup.bat"
+
+      - name: Save pinned dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            C:\nova\dl
+            C:\nova\tools
+            C:\nova\deps
+            C:\nova\ggml-install
+          key: ${{ steps.deps.outputs.cache-primary-key }}
 
       - name: Test the shared layout code with MSVC
         shell: cmd
