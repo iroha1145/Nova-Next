@@ -1,0 +1,205 @@
+# 用 GitHub 的 Windows 机器编出完整安装包，自己的电脑不用装 VS 2022。
+# 改自上游 nova-windows/.github/workflows/release.yml：源码都在本仓库里，不签名、不发布。
+# 手动运行：Actions → Windows 安装包 → Run workflow，完成后在页面底部下载。
+name: Windows 安装包
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号，前三到四段必须是数字'
+        required: true
+        default: '1.0.6.3-tree.1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NOVA_ROOT: C:\nova
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Read version
+        id: meta
+        shell: bash
+        env:
+          VER: ${{ inputs.version }}
+        run: |
+          [[ "$VER" =~ ^[0-9]+(\.[0-9]+){2,3}(-[0-9A-Za-z.]+)?$ ]] || { echo "bad version: $VER"; exit 1; }
+          num="${VER%%-*}"
+          {
+            echo "version=$VER"
+            echo "core=$num"
+            echo "vi=$(echo "$num.0.0.0" | cut -d. -f1-4)"
+          } >> "$GITHUB_OUTPUT"
+          git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - name: Fetch the submodules the Windows build uses
+        shell: bash
+        run: git submodule update --init --depth 1 nova-windows/librime nova-windows/plum
+
+      - name: Cache pinned dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\nova\dl
+            C:\nova\tools
+            C:\nova\deps
+            C:\nova\ggml-install
+          key: nova-win-deps-v1-${{ hashFiles('nova-windows/nova/win-setup/versions.bat') }}
+
+      - name: Cache dictionary and language model
+        uses: actions/cache@v4
+        with:
+          path: |
+            nova-macos/.scratch/wanxiang
+            nova-macos/nova-lm/model
+          key: nova-data-v1-${{ hashFiles('nova-macos/scripts/wanxiang/setup-wanxiang.sh', 'nova-macos/scripts/fetch-model.sh') }}
+
+      - name: Link sources into C:\nova
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:NOVA_ROOT | Out-Null
+          cmd /c mklink /J "$env:NOVA_ROOT\nova-windows" "$PWD\nova-windows"
+          cmd /c mklink /J "$env:NOVA_ROOT\nova-macos" "$PWD\nova-macos"
+
+      - name: Build binaries (x64 + Win32)
+        shell: cmd
+        env:
+          NOVA_APP_VERSION: ${{ steps.meta.outputs.core }}
+          NOVA_SKIP_NSIS: '1'
+        run: call "%NOVA_ROOT%\nova-windows\nova\win-setup\setup.bat"
+
+      - name: Test the shared layout code with MSVC
+        shell: cmd
+        working-directory: nova-macos/nova-ui
+        run: |
+          pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer"
+          for /f "usebackq delims=" %%i in (`vswhere.exe -latest -property installationPath`) do set "VS=%%i"
+          popd
+          call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cl /nologo /utf-8 /EHsc /std:c++17 /DNOMINMAX tests\test_nova_ui.cc src\layout.cc src\model.cc src\skin_plan.cc src\theme.cc src\tween.cc /Fo"%RUNNER_TEMP%\\" /Fe:"%RUNNER_TEMP%\test_nova_ui.exe" || exit /b 1
+          "%RUNNER_TEMP%\test_nova_ui.exe"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prepare dictionary, built-in plugins, and model
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The scripts expect macOS tools; give Git Bash the same names.
+          SHIM_DIR="$(cygpath -u "$RUNNER_TEMP")/pybin"
+          mkdir -p "$SHIM_DIR"
+          printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v python)" > "$SHIM_DIR/python3"
+          cat > "$SHIM_DIR/shasum" <<'EOF'
+          #!/bin/sh
+          if [ "${1:-}" = "-a" ] && [ "${2:-}" = "256" ]; then
+            shift 2
+          fi
+          exec sha256sum "$@"
+          EOF
+          cat > "$SHIM_DIR/unzip" <<'EOF'
+          #!/bin/sh
+          dest="."
+          archive=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -q|-o) shift ;;
+              -d) dest="$2"; shift 2 ;;
+              *) archive="$1"; shift ;;
+            esac
+          done
+          exec python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$archive" "$dest"
+          EOF
+          chmod +x "$SHIM_DIR"/*
+          export PATH="$SHIM_DIR:$PATH"
+
+          cd nova-macos
+          bash scripts/wanxiang/setup-wanxiang.sh
+          bash scripts/fetch-model.sh
+
+          D="../nova-windows/output/nova-data"
+          rm -rf "$D"
+          mkdir -p "$D/lua" "$D/nova_lm" "$D/nova_aux" "$D/nova_themes" "$D/en_dicts"
+
+          PRELUDE_SHA="cdda3e9a58eb8e980004c69daecd7692df48c02b"
+          for f in punctuation key_bindings; do
+            curl -fsSL --retry 3 -o "$D/$f.yaml" "https://raw.githubusercontent.com/rime/rime-prelude/${PRELUDE_SHA}/$f.yaml"
+          done
+
+          cp nova-schema/nova.schema.yaml nova-schema/default.yaml \
+             nova-schema/symbols.yaml nova-schema/symbols.custom.yaml \
+             nova-schema/nova_lexicon.txt nova-schema/nova_quanpin.txt nova-schema/nova_rare.txt nova-schema/nova_word_readings.txt \
+             .scratch/wanxiang/nova_wx.dict.yaml .scratch/wanxiang/nova_wx_jp.dict.yaml \
+             "$D/"
+          cp nova-schema/lua/*.lua "$D/lua/"
+          cp nova-schema/en_dicts/*.dict.yaml "$D/en_dicts/"
+          cp nova-ui/themes/*.yaml "$D/nova_themes/"
+          cp .scratch/wanxiang/aux/nova_wx.base.txt "$D/nova_aux/nova_wx.base.txt"
+
+          cp -R plugins "$D/plugins"
+          for x in zrm flypy moqi; do
+            cp ".scratch/wanxiang/aux/nova_aux_${x}.txt" "$D/plugins/aux-${x}/codes.tsv"
+          done
+          python3 -X utf8 -I -B scripts/novaplugin.py seal "$D"/plugins/aux-*
+          python3 -X utf8 -I -B scripts/novaplugin.py check "$D"/plugins/* \
+            --quanpin nova-schema/nova_quanpin.txt \
+            --base .scratch/wanxiang/aux/nova_wx.base.txt
+
+          cp nova-lm/model/gpt2.gguf nova-lm/model/charmap.tsv "$D/nova_lm/"
+          cp ../nova-windows/output/data/weasel.yaml ../nova-windows/nova/help.html "$D/"
+          cp ../nova-windows/LICENSE.txt ../nova-windows/output/LICENSE.txt
+          cp ../nova-windows/WeaselSetup/WeaselLanguageProfile.ps1 ../nova-windows/output/WeaselLanguageProfile.ps1
+
+      - name: Precompile the dictionaries
+        shell: pwsh
+        run: |
+          $out = "$PWD\nova-windows\output"
+          $data = "$out\nova-data"
+          $env:PATH = "$out;$env:PATH"
+          & "$out\rime_deployer.exe" --build "$data" "$data"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$data\build\nova_wx.table.bin")) {
+            Write-Error "Missing compiled dictionary"
+            exit 1
+          }
+          Remove-Item -Force -ErrorAction SilentlyContinue `
+            "$data\nova_wx.dict.yaml", "$data\nova_wx_jp.dict.yaml", `
+            "$data\installation.yaml", "$data\user.yaml"
+          Get-ChildItem "$data" -Filter "*.userdb" -Directory | Remove-Item -Recurse -Force
+
+      - name: Package the installer
+        shell: cmd
+        env:
+          NOVA_SIGN: '0'
+        run: |
+          if not exist "%ProgramFiles(x86)%\NSIS\makensis.exe" choco install nsis -y --no-progress
+          call "%NOVA_ROOT%\nova-windows\nova\win-setup\pack.bat" "${{ steps.meta.outputs.version }}" "${{ steps.meta.outputs.vi }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nova-${{ steps.meta.outputs.version }}-installer
+          path: nova-windows/output/archives/Nova-${{ steps.meta.outputs.version }}-installer.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Keep the build logs when something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: C:\nova\*.log
+          retention-days: 7

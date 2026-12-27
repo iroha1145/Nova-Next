@@ -54,11 +54,11 @@ call :clone "%LIBRIME_URL%" "%R%\src\librime" %LIBRIME_SHA% || goto fail
 call :clone "%LUA_URL%" "%R%\src\librime-lua" %LUA_SHA% || goto fail
 call :clone "%LUA_URL%" "%R%\src\librime-lua\thirdparty" %LUA_THIRDPARTY_SHA% || goto fail
 call :clone "%OCTAGRAM_URL%" "%R%\src\librime-octagram" %OCTAGRAM_SHA% || goto fail
-if not exist "%R%\nova-windows\.git" (
+if not exist "%R%\nova-windows\weasel.sln" (
   %GIT% clone -q --depth 1 -b %NOVA_BRANCH% "%NOVA_WINDOWS_URL%" "%R%\nova-windows" || goto fail
   %GIT% -C "%R%\nova-windows" submodule update -q --init --depth 1 plum || goto fail
 )
-if not exist "%R%\nova-macos\.git" (
+if not exist "%R%\nova-macos\nova-ui\include\nova_ui.h" (
   %GIT% clone -q --depth 1 -b %NOVA_BRANCH% "%NOVA_MACOS_URL%" "%R%\nova-macos" || goto fail
 )
 
