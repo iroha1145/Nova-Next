@@ -1651,6 +1651,7 @@ class NovaLmFilter : public rime::Filter {
     u32string alt;
     bool restored = false;  // display memory put the last key's text back (see memory_syllables_)
     double alt_share = 0;   // share of the model's other reading, for restored blocks
+    string given, given_share;  // the dictionary's word and its percent, once retext has replaced it
   };
   using AltMap = std::unordered_map<string, vector<std::pair<string, float>>>;
 
@@ -5196,6 +5197,11 @@ class NovaLmFilter : public rime::Filter {
         suffix = flags.substr(end);
       }
       flags = flags.substr(0, pos) + "a" + std::to_string(age == last_ages_.end() ? 0 : age->second + step) + suffix;
+      if (blk.given.empty()) {
+        const auto was = split(blk.fields[4], '\x1f');
+        blk.given = was[0];
+        if (was.size() > 1) blk.given_share = was[1];
+      }
       blk.fields[4] = text + "\x1f";
     };
     if (!rr_applied && !bpe_applied) {
@@ -5579,11 +5585,46 @@ class NovaLmFilter : public rime::Filter {
         }
     }
 
-    // Nova-Next: the curve theme hangs a branch under every doubtful block, not only the numbered
-    // column. Those get two alternatives and no `o`: digit keys and paging still go by the flag. On
-    // Windows the whole state shares a small pipe buffer, so the extra text has a fixed budget.
+    // Nova-Next: the curve theme also hangs branches outside the numbered column: under every orange or
+    // purple block, under a word that took the place of the dictionary's, and under a word whose
+    // reading the dictionary splits (他 49, 她 36). Those get two alternatives and no `o`: digit keys and
+    // paging still go by the flag. On Windows the whole state shares a small pipe buffer, so the extra
+    // text has a fixed budget, and the doubtful blocks draw on it first.
     const size_t kSideAlts = 2;
+    const int kSplitShare = 80, kSideShare = 8;  // percent: the word has less, the alternative at least
     size_t side_room = overview_off || overview_focus_only || any_aux ? 0 : 512;
+    auto split_alts = [&](const Block &blk) {
+      vector<string> alts;
+      if (blk.chosen || blk.aux || blk.abbr) return alts;
+      auto share_of = [](const vector<string> &parts) {
+        return parts.size() > 1 && !parts[1].empty() ? atoi(parts[1].c_str()) : -1;
+      };
+      const auto word = split(blk.fields[4], '\x1f');
+      const string replaced = decode(blk.given).size() == blk.b - blk.a ? blk.given : "";  // not after a merge
+      if (!replaced.empty() && replaced != word[0])
+        alts.push_back(replaced + "\x1f" + blk.given_share + "\x1f" + blk.fields[2]);
+      const int own = share_of(word);
+      if (alts.empty() && (own < 0 || own >= kSplitShare)) return alts;
+      for (size_t k = 5; k < blk.fields.size(); k++) {
+        const auto parts = split(blk.fields[k], '\x1f');
+        // Three fields: the same syllables as the word. A fourth one is a start inside the block.
+        if (parts.size() == 3 && parts[2] == blk.fields[2] && parts[0] != word[0] && parts[0] != replaced &&
+            share_of(parts) >= kSideShare)
+          alts.push_back(blk.fields[k]);
+      }
+      return alts;
+    };
+    vector<vector<string>> side(blocks.size());
+    for (bool doubtful : {true, false})
+      for (int i = 0; i < (int)blocks.size(); i++) {
+        const Block &blk = blocks[i];
+        if (i == column || blk.focus || (orange(blk) || purple(blk)) != doubtful) continue;
+        for (string &alt : doubtful ? column_alts(i, true) : split_alts(blk)) {
+          if (side[i].size() >= kSideAlts || alt.size() + 1 > side_room) break;
+          side_room -= alt.size() + 1;
+          side[i].push_back(std::move(alt));
+        }
+      }
 
     for (int i = 0; i < (int)blocks.size(); i++) {
       Block &blk = blocks[i];
@@ -5633,21 +5674,13 @@ class NovaLmFilter : public rime::Filter {
         }
         continue;
       }
-      vector<string> side;  // before the flags are rewritten: purple() reads them
-      if (i != column && side_room > 0 && (orange(blk) || purple(blk))) {
-        for (string &alt : column_alts(i, true)) {
-          if (side.size() >= kSideAlts || alt.size() + 1 > side_room) break;
-          side_room -= alt.size() + 1;
-          side.push_back(std::move(alt));
-        }
-      }
       if (i == column) kept += 'o';
       if (orange(blk)) kept += 'u';
       if (blk.refined) kept += 'r';
       if (blk.mark) kept += blk.mark;
       flags = kept + tail;
       blk.fields.resize(5);
-      const auto &shown = i == column ? column_list : side;
+      const auto &shown = i == column ? column_list : side[i];
       blk.fields.insert(blk.fields.end(), shown.begin(), shown.end());
     }
 

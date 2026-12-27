@@ -83,7 +83,7 @@ const Field kFields[] = {
      NOVA_COLOR_COUNT, "shape/chip_height", false, false, 0},
     {{"layout/alt_scale", "布局", "备选大小", "备选字号是正文的几倍（仅曲线树）", NOVA_THEME_NUMBER, 0.6, 1, 0.05, nullptr},
      NOVA_COLOR_COUNT, nullptr, false, false, 0},
-    {{"layout/alt_columns", "布局", "备选列", "active 只挂能按数字选的那一列 / all 每个拿不准的词都挂（仅曲线树）",
+    {{"layout/alt_columns", "布局", "备选列", "active 只挂能按数字选的那一列 / all 有备选的词都挂（仅曲线树）",
       NOVA_THEME_CHOICE, 0, 0, 0, "active,all"},
      NOVA_COLOR_COUNT, nullptr, false, false, 0},
     {{"layout/item_gap", "布局", "候选项间距", "v1.5 预留", NOVA_THEME_NUMBER, 0, 24, 1, nullptr},

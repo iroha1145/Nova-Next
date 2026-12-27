@@ -1715,6 +1715,15 @@ static void TestCurveTree() {
     CHECK(L.Run("任")->color == NOVA_COLOR_CHIP_TEXT);  // ↓/↑ 换到的那一项
   }
   {
+    // 普通（蓝）的词只要带着备选也挂：最多两个，不带编号，点了是选中这个词。
+    const std::string split = Line("0", 0, 2, "ta", std::string("他") + US + "49",
+                                   {std::string("她") + US + "36", std::string("它") + US + "15", std::string("塔") + US + "9"}) +
+                              Line("0", 2, 5, "shi", std::string("是") + US + "98", {});
+    CurveLaid L(split, "tashi", theme);
+    CHECK(L.v->ribbon_count == 2 && L.Count(NOVA_ACTION_PIN) == 0 && L.Count(NOVA_ACTION_FOCUS) == 2 + 2);
+    CHECK(L.Run("她") && L.Run("它") && !L.Run("塔") && !L.Run("1"));
+  }
+  {
     // 上下翻转后大小不变，词在下、备选在上，编号仍从上往下读。
     CurveLaid down(CurveSentence(), letters, theme), up(CurveSentence(), letters, theme, 900, true);
     CHECK_NEAR(down.v->width, up.v->width);

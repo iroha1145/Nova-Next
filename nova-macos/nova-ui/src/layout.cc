@@ -859,7 +859,8 @@ class Layout {
           column.base.cells.push_back(MakeCurveAlt(block.alts[i], column.base.first_label + i));
         if (content.annotations) Annotate(column.base, std::string("\n") + content.annotations, limit);
         if (!has_focus) label += block.alt_count;
-      } else if (s_.alts_everywhere && !block.pinned && (block.corrected || block.uncertain)) {
+      } else if (s_.alts_everywhere && !block.pinned) {
+        // 哪些词值得挂由引擎决定（nova_lm.cc 的 side）：没给备选的词就没有分叉。
         for (int i = 0; i < block.alt_count && static_cast<int>(column.base.cells.size()) < kSideAlts; i++) {
           if (block.alts[i].text && column.base.chip != block.alts[i].text)
             column.base.cells.push_back(MakeCurveAlt(block.alts[i], 0));

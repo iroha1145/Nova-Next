@@ -9,7 +9,7 @@ on:
       version:
         description: '版本号，前三到四段必须是数字'
         required: true
-        default: '1.0.6.3-tree.1'
+        default: '1.0.6.3-tree.2'
 
 permissions:
   contents: read
