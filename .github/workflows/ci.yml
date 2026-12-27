@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - '*'
+      - 'integration/**'
+    tags:
+      - '[0-9]+.*'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout last commit
+        uses: actions/checkout@v4
+
+      - name: Install clang-format 18
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          wget https://apt.llvm.org/llvm-snapshot.gpg.key
+          sudo gpg --dearmor < llvm-snapshot.gpg.key > /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" | sudo tee /etc/apt/sources.list.d/llvm-toolchain-jammy-18.list
+          sudo apt-get update
+          sudo apt-get install -y clang-format-18
+          sudo ln -sf /usr/bin/clang-format-18 /usr/local/bin/clang-format
+          clang-format --version
+
+      - name: Code style lint
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        shell: bash
+        run: ./clang-format.sh -i
+
+  # 插件校验三端对拍（AGENTS.md 门禁）：Python novaplugin.py、C++ NovaPlugins.h、Swift NovaPlugins.swift
+  # 对同一批插件的结论必须一致，辅助码词库生成和 aux_tables.py 逐字节一致。要 Swift，所以在 macOS 上跑。
+  # Windows 安装包的编译、打包、实装在测试机上用 nova/package.sh 完成，这里不编译。
+  plugins:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout nova-windows
+        uses: actions/checkout@v4
+        with:
+          path: nova-windows
+
+      - name: Read compatible shared source revision
+        id: shared
+        shell: bash
+        run: |
+          sha=$(tr -d '\r\n' < nova-windows/nova/shared-macos.sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout nova-macos
+        uses: actions/checkout@v4
+        with:
+          repository: nova-ime/nova-macos
+          ref: ${{ steps.shared.outputs.sha }}
+          path: nova-macos
+
+      - name: Checkout nova-plugins
+        uses: actions/checkout@v4
+        with:
+          repository: nova-ime/nova-plugins
+          ref: main
+          path: nova-plugins
+
+      - name: Cache dictionary data
+        uses: actions/cache@v4
+        with:
+          path: nova-macos/.scratch/wanxiang
+          key: nova-wanxiang-${{ hashFiles('nova-macos/scripts/wanxiang/*') }}
+
+      - name: Prepare auxiliary-code tables
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash nova-macos/scripts/wanxiang/setup-wanxiang.sh
+
+      - name: Plugin validators (Python / C++ / Swift)
+        shell: bash
+        working-directory: nova-windows
+        env:
+          NOVA_MACOS_DIR: ${{ github.workspace }}/nova-macos
+        run: bash nova/tests/plugins/run.sh
