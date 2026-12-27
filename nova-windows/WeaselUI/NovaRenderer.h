@@ -79,8 +79,6 @@ class NovaRenderer {
   double content_height() const;
   double content_left() const { return left_; }
   double content_top() const { return top_; }
-  // An opaque card behind the tree, so the panel must not cover the caret.
-  bool has_backdrop() const;
   void FitMargins(double left,
                   double top,
                   double right,
@@ -95,7 +93,8 @@ class NovaRenderer {
   // repaint on a timer; when it ends, call SettleTransition and resize the
   // window if that returns true.
   bool Animating() const;
-  bool SettleTransition();
+  // `force` ends a transition nobody can keep repainting.
+  bool SettleTransition(bool force = false);
   // Milliseconds, monotonic. Replaced by the offline tools to step frames.
   static double (*Clock)();
 

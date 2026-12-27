@@ -222,6 +222,11 @@ void WeaselPanel::PostServerSnapshot(ServerUiSnapshot snapshot) {
   if (_NeedsUiMarshal()) {
     {
       std::lock_guard<std::mutex> lock(m_marshalMutex);
+      // The UI thread may never see the snapshot this one replaces. If that
+      // one ended or started a composition, this one still has to say so.
+      if (m_hasPendingSnapshot &&
+          (m_pendingSnapshot.reset_pos || !m_pendingSnapshot.show))
+        snapshot.reset_pos = true;
       m_pendingSnapshot = std::move(snapshot);
       m_hasPendingSnapshot = true;
       if (m_pendingSnapshot.has_rect)
@@ -266,6 +271,8 @@ void WeaselPanel::_ApplyServerSnapshot(const ServerUiSnapshot& snap) {
     }
   }
   if (snap.reset_pos) {
+    // A new composition: nothing of the last one may fade out next to it.
+    m_nova.ResetLayout();
     m_nova_anchored = false;
     m_sticky = false;
   }
@@ -861,20 +868,26 @@ void WeaselPanel::_RefreshNova(bool skin_ready) {
   m_nova_work = work;
   if (!_PlaceNova())
     return;
-  if (m_nova.Animating())
-    ::SetTimer(m_hWnd, NOVA_ANIM_TIMER, USER_TIMER_MINIMUM, nullptr);
+  // Without a timer nobody repaints: show the finished picture right away.
+  const bool timer =
+      m_nova.Animating() &&
+      ::SetTimer(m_hWnd, NOVA_ANIM_TIMER, USER_TIMER_MINIMUM, nullptr);
+  if (!timer && m_nova.SettleTransition(true) && !_PlaceNova())
+    return;
   RedrawWindow();
 }
 
 // WM_TIMER while the tree moves from one layout to the next. When it is done,
 // give back the room that was kept for the previous, larger layout.
 void WeaselPanel::_StepNovaAnimation() {
+  if (m_in_refresh)
+    return;
   if (m_nova_active && m_nova.Animating()) {
     RedrawWindow();
     return;
   }
   ::KillTimer(m_hWnd, NOVA_ANIM_TIMER);
-  if (!m_nova_active || !m_pD2D || m_in_refresh)
+  if (!m_nova_active || !m_pD2D)
     return;
   if (m_nova.SettleTransition()) {
     const auto caller = ThreadDpiAwarenessScope::Current();
@@ -884,6 +897,9 @@ void WeaselPanel::_StepNovaAnimation() {
       return;
   }
   RedrawWindow();
+  // Above the caret the shrunken window has also moved: do not leave the old
+  // picture in it until the queue gets around to WM_PAINT.
+  ::UpdateWindow(m_hWnd);
 }
 
 // Size and position the window for the current layout. The caller has switched
@@ -900,8 +916,7 @@ bool WeaselPanel::_PlaceNova() {
   CSize size((std::max<int>)(1, (int)std::ceil(width * scale)),
              (std::max<int>)(1, (int)std::ceil(height * scale)));
   int x = m_nova_left;
-  int y = m_nova_upward ? m_inputPos.top - 2 - size.cy
-                        : m_inputPos.bottom + (m_nova.has_backdrop() ? 2 : -4);
+  int y = m_nova_upward ? m_inputPos.top - 2 - size.cy : m_inputPos.bottom - 4;
   if (y + size.cy > work.bottom)
     y = work.bottom - size.cy;
   if (y < work.top)

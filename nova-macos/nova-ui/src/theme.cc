@@ -493,6 +493,12 @@ const char* nova_ui_theme_get(NovaUITheme* theme, const char* key) {
   return theme->dumped.c_str();
 }
 
+double nova_ui_theme_duration(const NovaUITheme* theme) {
+  if (!theme) return 0;
+  const auto it = theme->number.find("animation/duration");
+  return it == theme->number.end() ? 0 : it->second;
+}
+
 int nova_ui_theme_set(NovaUITheme* theme, const char* key, const char* value) {
   const Field* field = key ? FindField(key) : nullptr;
   if (!field || !value) return 0;
@@ -505,10 +511,16 @@ const char* nova_ui_theme_dump(NovaUITheme* theme) {
       "# 放在用户目录的 nova_themes/ 里；改完在设置里重新选一次这个主题，或者点「重新加载设置」。\n"
       "version: 1\n";
   std::string section;
+  const NovaUITheme plain;
   for (const auto& field : kFields) {
     if (field.reserved) continue;
     if (field.optional_color && !theme->color_set[field.color]) continue;
     const std::string key = field.f.key;
+    // 曲线树加的字段没改过就不写：旧样式的主题存出来，原版 Nova 和插件校验都照样认得。
+    static const char* const kCurveOnly[] = {"font/chip_weight", "layout/alt_scale", "layout/alt_columns",
+                                             "style/share", "style/badge", "animation/duration"};
+    if (std::any_of(std::begin(kCurveOnly), std::end(kCurveOnly), [&](const char* k) { return key == k; }) &&
+        theme->Get(field) == plain.Get(field)) continue;
     const size_t slash = key.find('/');
     const std::string group = slash == std::string::npos ? "" : key.substr(0, slash);
     if (group != section) {

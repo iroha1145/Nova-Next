@@ -355,6 +355,11 @@ inline fs::path current_path() {
     if (fs::is_regular_file(sp, ec))
       return sp;
   }
+  // 自带的曲线树主题文件丢了：退回同样深浅的原版主题，不要在浅色下变成内置的深色。
+  if (id == kDefaultLight)
+    return path_of(L"light");
+  if (id == kDefaultDark)
+    return path_of(L"dark");
   return fs::path();
 }
 

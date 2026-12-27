@@ -115,9 +115,14 @@ struct Style {
   double CurveShareHeight() const { return show_share ? std::round(U(10)) : 0; }
   double CurveFirstGap() const { return std::round(U(show_share ? 12 : 8)); }
   double CurveAltGap() const { return std::round(U(show_share ? 12.5 : 5)); }
+  // 词头上的拼音：字号、占的高度，以及比默认字号多要的高度。
+  double CurveLetterSize() const { return preedit_size > 0 ? preedit_size : std::round(U(9)); }
+  double CurveBand() const { return std::max(std::round(U(10)), std::ceil(CurveLetterSize())); }
+  double CurveBandExtra() const { return CurveBand() - std::round(U(10)); }
   double CurveHead(bool letters) const {
-    return std::round(U(letters ? 17 : badge == NOVA_BADGE_CORNER ? 5 : 0));
+    return letters ? std::round(U(17)) + CurveBandExtra() : std::round(U(badge == NOVA_BADGE_CORNER ? 5 : 0));
   }
+  double CurvePageHeight() const { return std::round(U(12)); }
 
   double RowHeight() const { return std::ceil(size * row_height); }
   double PreeditRowHeight() const { return preedit_size > 0 ? std::ceil(preedit_size * row_height) : RowHeight(); }
@@ -254,7 +259,7 @@ std::vector<std::string> SplitUtf8(const std::string& text) {
 // 曲线树的一列：词块、它的备选，以及拆到它头上的那段拼音 [letter_from, letter_to)。
 // block 为空的是末尾还没拼成词的字母。
 struct CurveColumn {
-  Column base;
+  Column base{};
   int letter_from = 0, letter_to = 0;
   double letters_width = 0, alts_width = 0, width = 0;
   bool numbered = false;
@@ -813,7 +818,7 @@ class Layout {
       if (at > 0 && at < n) strip.break_before[at] = true;
     }
     strip.left.assign(n, 0);
-    strip.size = s_.preedit_size > 0 ? s_.preedit_size : std::round(s_.U(9));
+    strip.size = s_.CurveLetterSize();
     strip.width = WidthAt("m", NOVA_FONT_LETTER, strip.size);
     strip.gap = s_.syllable_separator == NOVA_SYLLABLE_NONE ? 0 : strip.width / 2;
     strip.cursor = CursorLetter(content, n);
@@ -830,6 +835,8 @@ class Layout {
     }
     return x;
   }
+
+  static bool HasPage(const NovaUIBlock& block) { return block.page && *block.page; }
 
   void AddCurveTree(const NovaUIContent& content, double max_width, bool on_chips) {
     Strip strip = on_chips ? MakeStrip(content) : Strip{};
@@ -872,13 +879,16 @@ class Layout {
       column.width = std::ceil(std::max({column.base.chip_width, column.alts_width, column.letters_width}));
       columns.push_back(std::move(column));
     }
-    if (on_chips && next_letter < letter_count) {
+    // 末尾没拼成词的字母。一排放不下时拆成几列，跟着换行，光标才不会跑到面板外面。
+    while (on_chips && next_letter < letter_count) {
       CurveColumn tail;
       tail.base.index = -1;
-      tail.base.block = nullptr;
       tail.letter_from = next_letter;
-      tail.letter_to = letter_count;
-      tail.letters_width = PlaceLetters(strip, next_letter, letter_count);
+      while (next_letter < letter_count &&
+             (next_letter == tail.letter_from || PlaceLetters(strip, tail.letter_from, next_letter + 1) <= limit))
+        next_letter++;
+      tail.letter_to = next_letter;
+      tail.letters_width = PlaceLetters(strip, tail.letter_from, tail.letter_to);
       tail.width = std::ceil(tail.letters_width);
       columns.push_back(std::move(tail));
     }
@@ -903,7 +913,7 @@ class Layout {
                     bool on_chips, double lead) {
     const double head = s_.CurveHead(on_chips);
     const double chip_h = s_.ChipHeight(), alt_h = s_.CurveAltHeight(), share_h = s_.CurveShareHeight();
-    const double pitch = alt_h + s_.CurveAltGap(), page_h = std::round(s_.U(12));
+    const double pitch = alt_h + s_.CurveAltGap(), page_h = s_.CurvePageHeight();
     const double first = head + chip_h + s_.CurveFirstGap();
     bool any_block = false;
     double height = 0;
@@ -913,11 +923,11 @@ class Layout {
       const double rows = static_cast<double>(c.base.cells.size());
       double h = head + chip_h + share_h;
       if (rows > 0) h = first + rows * pitch - s_.CurveAltGap() + share_h;
-      if (rows > 0 && c.numbered && *c.base.block->page) h += page_h;
+      if (rows > 0 && c.numbered && HasPage(*c.base.block)) h += page_h;
       height = std::max(height, h);
     }
     // 只有字母、还没有词：只占拼音那一条。
-    if (!any_block) height = std::round(s_.U(14));
+    if (!any_block) height = std::round(s_.U(14)) + s_.CurveBandExtra();
     const Tier tier = {bottom_, height, tree_upward_};
     const Rect main = tier.R(0, head, 0, chip_h);
     const double dot = s_.U(2.75);
@@ -928,7 +938,7 @@ class Layout {
     }
     for (const CurveColumn& column : columns) {
       if (on_chips) {
-        const double band = std::round(s_.U(10));
+        const double band = s_.CurveBand();
         AddStrip(content, column, strip, x, tier.R(x, any_block ? 0 : (height - band) / 2, column.width, band));
       }
       if (column.base.block) {
@@ -1061,11 +1071,11 @@ class Layout {
       }
     }
     // 分页时在备选的末端标出页码，-/= 或 ,/. 翻页。
-    if (count > 0 && column.numbered && *block.page) {
+    if (count > 0 && column.numbered && HasPage(block)) {
       const std::string text = std::string("\xE2\x80\xB9 ") + block.page + " \xE2\x80\xBA";  // ‹ 页码 ›
       const double width = std::ceil(Width(text, NOVA_FONT_LABEL));
       const Rect rect = tier.R(x, first + static_cast<double>(count) * pitch - s_.CurveAltGap() + s_.CurveShareHeight(),
-                               width, std::round(s_.U(12)));
+                               width, s_.CurvePageHeight());
       candidates_bounds_.Add(rect);
       AddRunAt(text, NOVA_FONT_LABEL, Size(NOVA_FONT_LABEL), NOVA_COLOR_DIM, rect.x, Baseline(rect, NOVA_FONT_LABEL),
                ItemKey('x', block.from));
@@ -1436,7 +1446,8 @@ double nova_ui_theme_full_height(const NovaUITheme* theme, const NovaUILayoutOpt
   const Style s = MakeStyleFromTheme(theme, options ? *options : NovaUILayoutOptions{});
   if (!s.Curve()) return s.edge * 2 + s.ChipHeight() + s.ShareHeight() + kBusGap + kMaxAlts * s.AltRowHeight();
   return s.edge * 2 + s.CurveHead(s.preedit_position == NOVA_PREEDIT_CHIP) + s.ChipHeight() + s.CurveFirstGap() +
-         kMaxAlts * (s.CurveAltHeight() + s.CurveAltGap());
+         kMaxAlts * (s.CurveAltHeight() + s.CurveAltGap()) - s.CurveAltGap() + s.CurveShareHeight() +
+         s.CurvePageHeight();
 }
 
 void nova_ui_ribbon_outline(const NovaUIRibbon* r, NovaUIPoint out[8]) {

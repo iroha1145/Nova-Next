@@ -269,6 +269,10 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   const double fps = argc > 5 ? _wtof(argv[5]) : 60;
+  if (!(fps >= 1 && fps <= 240)) {
+    fprintf(stderr, "fps: 1 to 240\n");
+    return 2;
+  }
   const bool up = argc > 6;
   // The window rectangle of every frame decides how large the video must be.
   double max_w = 0, max_h = 0;
@@ -303,7 +307,8 @@ int wmain(int argc, wchar_t** argv) {
       if (!bmp || FAILED(bmp->CopyPixels(nullptr, w * 4, (UINT)pixels.size(),
                                          pixels.data())))
         return 1;
-      fwrite(pixels.data(), 1, pixels.size(), file);
+      if (fwrite(pixels.data(), 1, pixels.size(), file) != pixels.size())
+        return 1;
     }
   }
   fclose(file);

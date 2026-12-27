@@ -219,10 +219,10 @@ void Run(const fs::path& samples, const fs::path& component) {
   nova_theme_ui::Register(inst);
   fs::create_directories(WeaselUserDataPath());
   fs::create_directories(WeaselSharedDataPath() / "nova_themes");
-  for (auto id : {"light", "dark"})
-    std::ofstream(WeaselSharedDataPath() / "nova_themes" /
-                  (std::string(id) + ".yaml"))
-        << "version: 1\nname: " << id << "\nappearance: " << id << "\n";
+  for (std::string id : {"light", "dark"})
+    for (const auto& name : {id, "tree-" + id})
+      std::ofstream(WeaselSharedDataPath() / "nova_themes" / (name + ".yaml"))
+          << "version: 1\nname: " << name << "\nappearance: " << id << "\n";
   nova_theme::set_reg_string(L"WeaselRoot", root.native());
   nova_theme::set_reg_string(L"RimeUserDir", WeaselUserDataPath().native());
   REQUIRE(nova_theme::user_dir() == WeaselUserDataPath() / "nova_themes");
@@ -335,13 +335,13 @@ void Run(const fs::path& samples, const fs::path& component) {
   Select(IDC_LIGHT, A);
   Select(IDC_DARK, B);
   REQUIRE(shown_id() == B && nova_theme::current_id() == L"light");
-  REQUIRE(nova_theme::dark_id() == L"dark" &&
-          nova_theme::light_id() == L"light");
+  REQUIRE(nova_theme::dark_id() == nova_theme::kDefaultDark &&
+          nova_theme::light_id() == nova_theme::kDefaultLight);
   auto broken = g_page.draft;
   broken.dark.plugin_path = std::wstring(2048, 'x');
   REQUIRE(!apply_choices(broken));
   REQUIRE(nova_theme::selection() == L"light" &&
-          nova_theme::light_id() == L"light");
+          nova_theme::light_id() == nova_theme::kDefaultLight);
   Click(IDC_APPLY);
   REQUIRE(nova_theme::current_path() == pathA && shown_id() == A);
   SystemDark(true);
@@ -351,7 +351,8 @@ void Run(const fs::path& samples, const fs::path& component) {
   Select(IDC_THEME, A);
   REQUIRE(nova_store::set_enabled(b, false, g->plugins));
   Drain();
-  REQUIRE(nova_theme::dark_id() == L"dark" && nova_theme::light_id() == A);
+  REQUIRE(nova_theme::dark_id() == nova_theme::kDefaultDark &&
+          nova_theme::light_id() == A);
   REQUIRE(shown_id() == A && changed() && !entry_of(B));
   Click(IDC_REVERT);
   REQUIRE(nova_store::set_enabled(b, true, g->plugins));
@@ -361,7 +362,7 @@ void Run(const fs::path& samples, const fs::path& component) {
   REQUIRE(nova_store::set_enabled(b, false, g->plugins));
   REQUIRE(OnCommand(settings, MAKEWPARAM(IDC_APPLY, BN_CLICKED), 0));
   REQUIRE(Text(g_page.message).find(L"应用失败") != std::wstring::npos);
-  REQUIRE(nova_theme::current_id() == L"dark");
+  REQUIRE(nova_theme::current_id() == nova_theme::kDefaultDark);
   Drain();
   REQUIRE(nova_store::set_enabled(b, true, g->plugins));
   Drain();
@@ -377,7 +378,7 @@ void Run(const fs::path& samples, const fs::path& component) {
   REQUIRE(nova_store::delete_plugin(b, &message));
   Drain();
   REQUIRE(nova_theme::selection() == L"auto" && !entry_of(B) &&
-          shown_id() == L"dark");
+          shown_id() == nova_theme::kDefaultDark);
   SystemDark(false);
   REQUIRE(nova_theme::current_path() == pathA);
   std::ofstream(a.dir / "preview.png", std::ios::app) << "modified";

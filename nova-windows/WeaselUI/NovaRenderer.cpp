@@ -116,14 +116,11 @@ void DrainDeferredSkins() {
 }
 
 double QpcMilliseconds() {
-  static const double per_ms = [] {
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    return double(f.QuadPart) / 1000.0;
-  }();
-  LARGE_INTEGER now;
+  // No cached frequency: this DLL is built with /Zc:threadSafeInit-.
+  LARGE_INTEGER frequency, now;
+  QueryPerformanceFrequency(&frequency);
   QueryPerformanceCounter(&now);
-  return double(now.QuadPart) / per_ms;
+  return double(now.QuadPart) * 1000.0 / double(frequency.QuadPart);
 }
 
 // Settings > Accessibility > Visual effects > Animation effects.
@@ -443,10 +440,18 @@ bool NovaRenderer::Animating() const {
   return impl_->view && nova_ui_tween_running(impl_->tween, Clock());
 }
 
-bool NovaRenderer::SettleTransition() {
+bool NovaRenderer::SettleTransition(bool force) {
   const auto& d = *impl_;
-  if (!d.view || d.skin || Animating())
+  if (!d.view || d.skin)
     return false;
+  if (Animating()) {
+    if (!force)
+      return false;
+    const bool backdrop = d.regions && d.regions->has_backdrop;
+    nova_ui_tween_set(d.tween, d.view,
+                      backdrop ? &d.regions->backdrop_rect : nullptr,
+                      d.upward ? 1 : 0, Clock(), 0);
+  }
   const bool resized = width_ != d.view->width || height_ != d.view->height;
   width_ = d.view->width;
   height_ = d.view->height;
@@ -462,11 +467,8 @@ void NovaRenderer::Retarget(bool upward) {
     nova_ui_tween_reset(d.tween);
   d.upward = upward;
   double duration = 0;
-  if (d.style.animate && !d.skin && d.style.theme && SystemAnimates()) {
-    const char* value =
-        nova_ui_theme_get(d.style.theme.get(), "animation/duration");
-    duration = value ? atof(value) : 0;
-  }
+  if (d.style.animate && !d.skin && d.style.theme && SystemAnimates())
+    duration = nova_ui_theme_duration(d.style.theme.get());
   const bool backdrop = d.regions && d.regions->has_backdrop;
   const double now = Clock();
   nova_ui_tween_set(d.tween, d.view,
@@ -510,10 +512,6 @@ bool NovaRenderer::SkinReady() const {
 
 bool NovaRenderer::has_skin() const {
   return impl_->view && impl_->skin;
-}
-
-bool NovaRenderer::has_backdrop() const {
-  return impl_->view && impl_->regions && impl_->regions->has_backdrop;
 }
 
 const nova_skin::Layout* NovaRenderer::skin_layout() const {
@@ -826,6 +824,17 @@ bool NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
           brush.Get(), line);
     }
   }
+  // While a full card shrinks, what fades out goes with it instead of hanging
+  // over the application below.
+  const bool clip = has_card && d.regions && d.regions->has_backdrop &&
+                    d.regions->backdrop_rect.width >= v.width &&
+                    d.regions->backdrop_rect.height >= v.height && Animating();
+  if (clip)
+    rt->PushAxisAlignedClip(
+        D2D1::RectF((float)card.rect.x, (float)card.rect.y,
+                    (float)(card.rect.x + card.rect.width),
+                    (float)(card.rect.y + card.rect.height)),
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   if (d.regions && d.regions->has_divider) {
     const auto& r = *d.regions;
     brush->SetColor(ColorOf(theme, NOVA_COLOR_DIVIDER));
@@ -931,6 +940,8 @@ bool NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
         D2D1::Point2F((float)r.x, (float)(r.baseline - lm.baseline)), tl.Get(),
         brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
   }
+  if (clip)
+    rt->PopAxisAlignedClip();
   rt->SetTransform(base);
   rt->SetDpi(old_dx, old_dy);
   return !d.skin || skinned;
@@ -938,6 +949,10 @@ bool NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
 
 int NovaRenderer::HitTest(double x, double y) const {
   if (!impl_->view)
+    return -1;
+  // For the first 0.1 s or so the eye is still on the old picture, and hits are
+  // those of the new one: such a click would pick a word nobody saw.
+  if (nova_ui_tween_left(impl_->tween, Clock()) > 0.1)
     return -1;
   x -= left_;
   y -= top_;

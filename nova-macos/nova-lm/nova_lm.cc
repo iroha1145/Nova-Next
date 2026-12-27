@@ -5528,8 +5528,15 @@ class NovaLmFilter : public rime::Filter {
         return alts;
       }
       for (size_t k = 5; k < blk.fields.size() && alts.size() < max_alts; k++) {
-        string alt = split(blk.fields[k], '\x1f')[0];
-        if (alt != own && !(lm_alt_added && alt == encode(blk.alt))) alts.push_back(blk.fields[k]);
+        const auto parts = split(blk.fields[k], '\x1f');
+        const string &alt = parts[0];
+        if (alt == own) continue;
+        if (lm_alt_added && alt == encode(blk.alt)) {
+          // Same word from the dictionary: keep the model's place in the list, take the number.
+          if (parts.size() > 1) alts[0] = alt + "\x1f" + parts[1] + "\x1f" + blk.fields[2];
+          continue;
+        }
+        alts.push_back(blk.fields[k]);
       }
       return alts;
     };
@@ -5571,6 +5578,12 @@ class NovaLmFilter : public rime::Filter {
           if (!column_list.empty()) column = i;
         }
     }
+
+    // Nova-Next: the curve theme hangs a branch under every doubtful block, not only the numbered
+    // column. Those get two alternatives and no `o`: digit keys and paging still go by the flag. On
+    // Windows the whole state shares a small pipe buffer, so the extra text has a fixed budget.
+    const size_t kSideAlts = 2;
+    size_t side_room = overview_off || overview_focus_only || any_aux ? 0 : 512;
 
     for (int i = 0; i < (int)blocks.size(); i++) {
       Block &blk = blocks[i];
@@ -5620,13 +5633,22 @@ class NovaLmFilter : public rime::Filter {
         }
         continue;
       }
+      vector<string> side;  // before the flags are rewritten: purple() reads them
+      if (i != column && side_room > 0 && (orange(blk) || purple(blk))) {
+        for (string &alt : column_alts(i, true)) {
+          if (side.size() >= kSideAlts || alt.size() + 1 > side_room) break;
+          side_room -= alt.size() + 1;
+          side.push_back(std::move(alt));
+        }
+      }
       if (i == column) kept += 'o';
       if (orange(blk)) kept += 'u';
       if (blk.refined) kept += 'r';
       if (blk.mark) kept += blk.mark;
       flags = kept + tail;
       blk.fields.resize(5);
-      if (i == column) blk.fields.insert(blk.fields.end(), column_list.begin(), column_list.end());
+      const auto &shown = i == column ? column_list : side;
+      blk.fields.insert(blk.fields.end(), shown.begin(), shown.end());
     }
 
     std::ostringstream os, dbg;

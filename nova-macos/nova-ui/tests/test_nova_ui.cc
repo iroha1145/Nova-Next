@@ -1740,9 +1740,74 @@ static void TestCurveTree() {
     CurveLaid L(CurveSentence(), letters, theme);
     CHECK(L.v->ribbon_count == 3 && L.Count(NOVA_ACTION_LETTER) == static_cast<int>(std::strlen(letters)));
   }
-  NovaUILayoutOptions opt = {0, 0, 900, 0, 1.0};
-  CHECK(nova_ui_theme_full_height(theme, &opt) > CurveLaid(CurveSentence(), letters, theme).v->height);
+  nova_ui_theme_set(theme, "layout/alt_columns", "all");
+  nova_ui_theme_set(theme, "layout/preedit_position", "chip");
+  {
+    // 末尾一长串没拼成词的字母：拆开换行，不超宽，每个字母和光标都在。
+    const std::string many(60, 'a');
+    CurveLaid L("", many.c_str(), theme, 150), after(CurveSentence(), (letters + many).c_str(), theme, 150);
+    CHECK(L.v->width <= 150 && L.Count(NOVA_ACTION_LETTER) == 60);
+    CHECK(after.v->width <= 150 && after.Count(NOVA_ACTION_LETTER) == 60 + static_cast<int>(std::strlen(letters)));
+    for (const CurveLaid* l : {&L, &after}) {
+      int carets = 0;
+      for (int i = 0; i < l->v->box_count; i++) {
+        const NovaUIBox& b = l->v->boxes[i];
+        if (b.color == NOVA_COLOR_FOCUS) carets++;
+        CHECK(b.rect.x + b.rect.width <= 150);
+      }
+      CHECK(carets == 1);
+    }
+  }
+  {
+    // 自己拼的词块可以不给页码。
+    NovaUIChoice alt{"认", 1, 47};
+    NovaUIBlock block{};
+    block.to = 3;
+    block.focused = 1;
+    block.word.text = "人";
+    block.alts = &alt;
+    block.alt_count = 1;
+    NovaUIContent c{};
+    c.preedit = "";
+    c.sel_location = -1;
+    c.letters = "ren";
+    c.cursor = 3;
+    c.blocks = &block;
+    c.block_count = 1;
+    NovaUILayoutOptions opt = {0, 0, 900, 0, 1.0};
+    NovaUILayout* lay = nova_ui_layout_create_v2(&c, theme, &opt, FakeMeasureV2, nullptr);
+    CHECK(nova_ui_layout_view(lay)->ribbon_count == 1);
+    nova_ui_layout_free(lay);
+  }
+  // 预估的高度正好是六个备选带页码的高度，拼音字号调大也一样：估小了面板会盖住光标。
+  for (const char* size : {"0", "30"}) {
+    CHECK(nova_ui_theme_set(theme, "font/preedit_size", size));
+    const std::string six = Line("0fp1/3", 0, 3, "ren", std::string("人") + US + "38", {"认", "任", "仁", "忍", "刃", "韧"});
+    CurveLaid L(six, "ren", theme);
+    NovaUILayoutOptions opt = {0, 0, 900, 0, 1.0};
+    CHECK(L.Count(NOVA_ACTION_PIN) == 6);
+    CHECK_NEAR(nova_ui_theme_full_height(theme, &opt), L.v->height);
+    // 拼音不压到词块上，整个字都点得到。
+    double chip = 0;
+    for (int i = 0; i < L.v->hit_count; i++)
+      if (L.v->hits[i].action == NOVA_ACTION_FOCUS) chip = L.v->hits[i].rect.y;
+    for (int i = 0; i < L.v->hit_count; i++) {
+      const NovaUIHit& h = L.v->hits[i];
+      if (h.action == NOVA_ACTION_LETTER) CHECK(h.rect.y + h.rect.height <= chip && h.rect.height >= std::atof(size));
+    }
+  }
   nova_ui_theme_free(theme);
+
+  // 没用到新选项的主题，存出来不带新字段：原版 Nova 和插件校验还认得。
+  NovaUITheme* plain = nova_ui_theme_new();
+  std::string dump = nova_ui_theme_dump(plain);
+  for (const char* key : {"chip_weight", "alt_scale", "alt_columns", "share:", "badge", "animation", "duration", "border"})
+    CHECK(dump.find(key) == std::string::npos || (std::string(key) == "share:" && dump.find("\n  share: \"#") != std::string::npos));
+  CHECK(nova_ui_theme_duration(plain) == 0 && nova_ui_theme_duration(nullptr) == 0);
+  CHECK(nova_ui_theme_set(plain, "animation/duration", "200"));
+  dump = nova_ui_theme_dump(plain);
+  CHECK(dump.find("duration: 200") != std::string::npos && nova_ui_theme_duration(plain) == 200);
+  nova_ui_theme_free(plain);
 }
 
 static const NovaUIRun* FindRun(const NovaUILayoutView* v, const char* text) {
@@ -1799,6 +1864,9 @@ static void TestTween() {
   nova_ui_tween_extent(t, 1240, &w, &h);
   CHECK(w == second.v->width && h == second.v->height);
 
+  CHECK(nova_ui_tween_left(t, 1000) == 1 && nova_ui_tween_left(t, 1050) > 0.1 && nova_ui_tween_left(t, 1120) < 0.1);
+  CHECK(nova_ui_tween_left(t, 1240) == 0);
+
   // 中途又变回去：从当前位置接着走，不跳；淡出到一半的备选重新亮起来。
   show(t, first, 1040);
   v = nova_ui_tween_view(t, 1040);
@@ -1843,6 +1911,38 @@ static void TestTween() {
   show(t, a, 4000);
   show(t, b, 4100);
   CHECK(same(nova_ui_tween_view(t, 4100), b.v));
+
+  // 少了一项，30 毫秒后又来一次：一直在场的那一行不动，不会去接正在淡出的那一行。
+  const std::string single = Line("0co", 0, 3, "ren", "人", {"认"});
+  CurveLaid one(single, "ren", theme), again(single, "ren", theme);
+  show(t, one, 4200);
+  show(t, again, 4230);
+  v = nova_ui_tween_view(t, 4230);
+  int steady = 0;
+  for (int i = 0; i < v->run_count; i++)
+    steady += !std::strcmp(v->runs[i].text, "认") && v->runs[i].fade == one.Run("认")->fade &&
+              v->runs[i].baseline == one.Run("认")->baseline;
+  CHECK(steady == 1);
+
+  // 每 30 毫秒按一次键：换好的颜色不会退回去，窗口也不会一直撑着最早那次的大小。
+  auto purple = [](const NovaUILayoutView* view) {
+    for (int i = 0; i < view->box_count; i++)
+      if (view->boxes[i].color == NOVA_COLOR_GREEN && view->boxes[i].mix_color == NOVA_COLOR_PURPLE) return view->boxes[i].mix;
+    return 0.0;
+  };
+  nova_ui_tween_reset(t);
+  show(t, first, 4400);
+  double before_mix = 1, before_h = 1e9;
+  for (int i = 1; i <= 10; i++) {
+    const double now = 4400 + i * 30;
+    show(t, second, now);
+    const double mix = purple(nova_ui_tween_view(t, now + 1));
+    nova_ui_tween_extent(t, now + 1, &w, &h);
+    CHECK(mix < before_mix && h < before_h && h >= second.v->height);
+    before_mix = mix;
+    before_h = h;
+  }
+  CHECK(before_mix < 0.02 && before_h - second.v->height < 2);
 
   // 时长为 0，或者换成普通列表：立刻换。
   show(t, first, 5000, false, 0);

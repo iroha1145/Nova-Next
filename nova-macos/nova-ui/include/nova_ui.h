@@ -439,10 +439,14 @@ int nova_ui_tween_backdrop(const NovaUITween* tween, NovaUIRect* rect);
 int nova_ui_tween_running(const NovaUITween* tween, double now_ms);
 /* 过渡期间窗口至少要这么大，正在淡出的旧画面才不会被切掉。结束后等于 target 的大小。 */
 void nova_ui_tween_extent(const NovaUITween* tween, double now_ms, double* width, double* height);
+/* 旧画面还剩多少没换完：刚开始是 1，走完是 0。面板拿它判断这时的点击算不算数。 */
+double nova_ui_tween_left(const NovaUITween* tween, double now_ms);
 
 /* 词块加满备选的高度，用来判断光标下方放不放得下。 */
 double nova_ui_full_height(const NovaUIStyle* style);
 /* 同上，按主题算（曲线树和拼音拆到词上时更高）。theme 为 NULL 时用默认主题。 */
+/* 过渡时长（毫秒），0 不播。只读，几个线程可以同时用一个主题。 */
+double nova_ui_theme_duration(const NovaUITheme* theme);
 double nova_ui_theme_full_height(const NovaUITheme* theme, const NovaUILayoutOptions* options);
 /* 默认形状的圆角和留白。按主题画时用下面带 style 的版本。 */
 double nova_ui_corner_radius(void);
