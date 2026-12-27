@@ -1,0 +1,16 @@
+[submodule "nova-windows/librime"]
+	path = nova-windows/librime
+	url = https://github.com/rime/librime.git
+[submodule "nova-windows/plum"]
+	path = nova-windows/plum
+	url = https://github.com/rime/plum.git
+[submodule "nova-macos/librime"]
+	path = nova-macos/librime
+	url = https://github.com/rime/librime.git
+	ignore = dirty
+[submodule "nova-macos/plum"]
+	path = nova-macos/plum
+	url = https://github.com/rime/plum.git
+[submodule "nova-macos/Sparkle"]
+	path = nova-macos/Sparkle
+	url = https://github.com/sparkle-project/Sparkle
