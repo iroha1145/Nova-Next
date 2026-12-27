@@ -1,0 +1,226 @@
+# Rime schema
+# encoding: utf-8
+#
+# 自然码双拼整句输入。辅助码用大写：niRE 是「你」，nire 是「ni re」两个音节。
+# 也可以先按反引号再打小写：ni`re 和 niRE 一样（lua/nova_aux_keys.lua）。
+# 词库和语法模型来自万象拼音（CC-BY-4.0，https://github.com/amzxyz/rime-wanxiang）：
+# zrm-fuzhu 词库由 scripts/wanxiang/setup-wanxiang.sh 转成 `音节;辅助码` 编码的 nova_wx，外加一张简拼表 nova_wx_jp。
+# 1898 句评测（.scratch/bench）里，整句正确率比墨奇词库＋八股文模型高约 15 个百分点。
+
+schema:
+  schema_id: nova
+  name: Nova
+  version: "1"
+  description: 自然码双拼整句，大写字母输入两分辅助码。
+
+switches:
+  - name: ascii_mode
+    states: [中文, 英文]
+  - name: full_shape
+    states: [半角, 全角]
+  - name: ascii_punct
+    states: [。，, ．，]
+  # 输入方式。内部始终是自然码双拼：全拼和别家双拼都在 lua/nova_quanpin.lua 换成自然码，其余照双拼工作。
+  - options: [zrm, flypy, mspy, sogou, quanpin]
+    states: [自然码, 小鹤, 微软, 搜狗, 全拼]
+  # 中英混输：整串是一个英文词时出英文候选（lua/nova_english.lua）。默认开。
+  - name: english
+    states: [关, 开]
+    reset: 1
+
+engine:
+  processors:
+    # 单字组词：不吃键，只看按键和上屏，判断连着上屏的两个单字中间有没有断开。要在最前面，每个键都看得到。
+    - lua_processor@*nova_pairs
+    # 沙盒化钩子插件（type: hook）：无启用插件时直接跳过。
+    - lua_processor@*nova_hooks*processor
+    - ascii_composer
+    # 符号插件选了 / 作前导键时，/ 先等下一个键（/fh 出符号，接不上分类就上屏顿号），见 lua/nova_symbol_lead.lua。
+    # 没有插件选 / 时不管，/ 照旧按下即上屏顿号。要在形码、全拼换码之前，/ 后面的字母先归它看。
+    - lua_processor@*nova_symbol_lead
+    - lua_processor@*nova_pending_punctuation
+    # 形码整句插件（type: table，如五笔 86）：只在 nova_layout_type == "table" 时接管。
+    - lua_processor@*nova_table*keys
+    # 输入中按小键盘的键换成主键盘同一个键，要在 nova_raw_keys 之前（小键盘 . 也要能打网址）。
+    - lua_processor@*nova_keypad
+    # 全拼、别家双拼打成邮箱、网址，或没有候选时按标点，上屏打的字母而不是内部编码，要在 recognizer 之前。
+    - lua_processor@*nova_raw_keys
+    - recognizer
+    - key_binder
+    # 反引号加两个小写字母等于大写辅助码：ni`re 就是 niRE。
+    - lua_processor@*nova_aux_keys
+    - lua_processor@*nova_quanpin
+    - lua_processor@*nova_tree_keys
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - lua_segmentor@*nova_table*seg
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - lua_translator@*nova_table
+    - script_translator
+    # 自定义短语（用户目录下的 nova_phrases.txt）和符号插件（日期时间 orq、符号 ofh、表情 obq，或 / 引导）。
+    - lua_translator@*nova_phrases
+    # 中英混输：整串是一个英文词时出这个词，见 lua/nova_english.lua。
+    - lua_translator@*nova_english_tr
+    - lua_translator@*nova_hooks*translator
+  filters:
+    - lua_filter@*nova_sentences
+    # 用 GPT-2 决定哪些块标橙、第一备选是什么，见 nova-lm/nova_lm.cc。插件或模型缺失时原样放行。
+    - nova_lm_filter
+    # 中英混输：中文解得不好时英文当首选，不然排第 2 位。要在 GPT-2 之后，看的是最终的首选。
+    - lua_filter@*nova_english
+    # 单字组词学到的词（lua/nova_pairs.lua）排第 2 位。要在 GPT-2 之后：它会重写树里的备选。
+    - lua_filter@*nova_pairs_filter
+    - lua_filter@*nova_hooks*filter
+    - uniquifier
+    # 全拼、别家双拼时把候选的 preedit 换回打的字母（nova-windows#9），要在最后。
+    - lua_filter@*nova_raw_preedit
+
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
+  # 大写不能开头：没有音节时按 Shift 打字母直接出英文。
+  initials: abcdefghijklmnopqrstuvwxyz
+  delimiter: " '"
+  algebra:
+    # 全拼的简拼：只打声母的音节写成「声母键 + V」两个字符（nh 是 nVhV），位宽和别的音节一样。
+    # 大写 V 不会和辅助码混：辅助码前面一定是两个小写字母。z/c/s 也能对到 zh/ch/sh（双拼里 zh/ch/sh 的声母键是 v/i/u）。
+    # 只有全拼开关（nova_quanpin.lua）会打出这种编码。
+    #
+    # 简拼只查简拼表（nova_wx_jp，音节写成 ni~，不带辅助码，由 wx2nova.py 生成），不查主词典：
+    # 主词典的音节带着辅助码，n 要展开成一千多个音节，连打几个简拼每键要上百毫秒；简拼表里只有二十来个。
+    # 第 5 条让没缩写的音节也能对上简拼表，这样一个词里可以混着打（zhonggr 中国人）。
+    # 这几条都用 abbrev：整串输入不含简拼时，librime 会丢掉所有 abbrev 得来的对应
+    # （Syllabifier::BuildSyllableGraph），所以双拼模式下简拼表等于不存在，候选和造句都不受影响。
+    - abbrev/^([a-z])[a-z]~$/$1V/
+    - abbrev/^v[a-z]~$/zV/
+    - abbrev/^i[a-z]~$/cV/
+    - abbrev/^u[a-z]~$/sV/
+    - abbrev/^([a-z][a-z])~$/$1/
+    - erase/^[a-z][a-z]~$/
+    - derive/^(.+);(\w)(\w)$/$1\u$2/
+    - derive/^(.+);(\w)(\w)$/$1\u$2\u$3/
+    - derive/^(.+);(\w)(\w)$/$1/
+    - erase/^(.+);(.+)$/
+
+translator:
+  dictionary: nova_wx
+  prism: nova
+  user_dict: nova
+  # 不用 librime 的用户词库：学到的词记在用户目录的 nova_learned.txt，由 lua/nova_sentences.lua 并进候选，
+  # 排第几位见 lua/nova_learned.lua。关掉以后上屏不再写 nova.userdb。
+  enable_user_dict: false
+  contextual_suggestions: true
+  max_homophones: 7
+  spelling_hints: 0
+
+key_binder:
+  import_preset: default
+
+# 用 symbols 而不是 default：用户在 symbols.custom.yaml 里对标点的改动也会生效。
+# 符号表（/fh、ofh）不在这里，见符号插件（lua/nova_phrases.lua、lua/nova_symbol_lead.lua）。
+punctuator:
+  import_preset: symbols
+
+# 不继承 default 的 uppercase 规则：它不锚定开头，会把音节后的大写字母切成英文段。
+# 邮箱和网址整段原样上屏，不当拼音解码。网址只认 www. 和 http: 这类开头：
+# default 里的「字母.字母」规则会把句号后面接着打的字也算进去。
+recognizer:
+  patterns:
+    punct: '^/([0-9]0?|[A-Za-z]+)$'
+    uppercase: "^[A-Z][-_+.'0-9A-Za-z]*$"
+    email: "^[A-Za-z][-_.0-9A-Za-z]*@.*$"
+    url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$"
+
+
+# 每个词的罚项，和 log 词频同一量纲。100 句测试里 20 最好（0 时会拆成很多单字）。
+nova_sentences:
+  word_penalty: 20
+
+# 输入框里只留一个全角空格占位：按键和整句都在面板里，面板只有字母行和词块行两层。
+style:
+  inline_candidate: false
+  # 在词和备选下面显示词频比例。改完要重新部署。
+  show_share: false
+
+nova_tree:
+  enabled: true
+  debug: false
+
+# GPT-2 标橙插件（nova-lm/）。模型和字表由 scripts/install-nova.sh 复制到用户目录的 nova_lm/。
+# tau：块的份额低于它就标橙。26 个领域评测里，0.075 时标橙块 90% 确实写错。
+# repick：GPT-2 认为某块另一种写法份额更大、而现在这种写法的份额低于 repick_tau 时，直接换成那种写法
+# （冻结的块和用户选过的块不换）。默认开，不多花时间（用的是标橙已经算好的分数）。逐键评测里整句全对
+# 从 57.4% 升到 77.3%，但剩下的错很少再标橙：写错又没有橙色提示的句子从 9.9% 升到 20.0%。
+# 想多看到橙色提示就改成 false。
+nova_lm:
+  enabled: true
+  repick: true
+  repick_tau: 0.2
+  # 逐字模型（Nova-1、Lite）重选时取整句里分数最高的那句，各块照它改（不再逐块按 repick_tau 判断）。
+  # 句末最后一块若是词表里的真词，仍不让词表外的散字改写它（「你」+「再说」不能被改成「在说」），
+  # 只有该块自己的份额低于 tail_release_conf、且改写后那种写法的份额高于 tail_release_alt 时才放开
+  # （贱人 -> 见人 这类模型几乎确定的情形）。Large / Ultra 等 bpe_v3 模型不受这两项影响。
+  tail_release_conf: 0.02
+  tail_release_alt: 0.85
+  # 没有上文时（刚切换焦点、空闲超时清空后，或从没上屏过），整段少于这么多音节就不重选首选（单字、双字词交给
+  # 词库和用户词库，照常标橙给备选）。有上文时照常重选：接着上文打的单字、双字，靠上文重选准得多。设成 0 或 1 恢复全部重选。
+  repick_min_syllables: 3
+  # 显示记忆：往后接着打字时，上一键已经显示的字除了最后这么多个音节，都保持不变，不再被后文悄悄改掉
+  # （「很难往前」打到「了」不会变成「很难忘前」）。模型对这些字的另一种写法（影子）只放进备选第一位，
+  # 份额比显示的写法大 display_memory_mark 倍时把这个词标橙，由你自己选；把握再大也不自动改。
+  # 退格、选字、Tab 移到某个词、[ ] 调边界时不记忆。设 0 关闭（每一键都可以改整句）。
+  # 设置里的「整句输入风格」（会话属性 nova_lm_input_style）和「自动改字范围」（nova_lm_auto_fix）优先于这里。
+  # 230 句逐键回放（自然码 / 全拼）：已过去的字被改错 65 → 8 / 185 → 77 次；
+  # 不看橙色直接上屏的全对率 70.0% → 67.0% / 69.7% → 64.9%（少的部分在标橙的词里，按一下就能换）。
+  display_memory: 2
+  display_memory_mark: 1.0
+  model: nova_lm/gpt2.gguf
+  # 推理后端：auto 在 Apple Silicon 上优先用 ANE，模型缺失或加载失败时回退 ggml CPU；也可固定为 ane 或 cpu。
+  backend: auto
+  # ANE 的 Core ML 模型；找不到 mlmodelc 时，也检查 gpt2.gguf 同目录的 gpt2_ane.mlpackage。
+  ane_model: nova_lm/gpt2_ane.mlmodelc
+  charmap: nova_lm/charmap.tsv
+  # 多音字每个读音的占比。占比不到文件首行 rare_share 的是冷僻读音（从 zòng、能 nài），重选不换成它们；
+  # 其余读音按 reading_weight × ln(占比) 加进 GPT-2 的句子分，见 nova_lm.cc 的 score()。
+  # 6486 句全集：reading_weight 0 → 0.5，整句全对 5042 → 5057（改好 31、改坏 16）。
+  rare: nova_rare.txt
+  reading_weight: 0.5
+  tau: 0.075
+  sentences: 5
+  # GPT-2 按码逐字 beam 的宽度（活跃敲键自动用 20 控延迟，停顿重排展开至 32 供 SuperPool-36）。
+  beam: 32
+  # 0 表示按本机性能核（P-core）数量自动选择 4–8 线程，避免跨到能效核。
+  threads: 0
+  context: 30
+  # 距上次上屏超过这么多秒后清空上下文（避免陈旧前文污染新输入）；设为 0 关闭超时清空。
+  # 不设太短：写同一篇东西时停下来想一两分钟很常见，上文清掉了整句全对会少不少（nova-eval 82.98% → 74.88%）。
+  context_timeout: 300
+  # 人名、地名合成一个词块，只改分块不改字，见 nova-lm/README.md。模型里没有标注头时自动不做。
+  # 6486 句逐键评测：人名整个成一块 57.2% → 70.3%，整句全对 5328 → 5329；每键平均多 0.57 ms。
+  entity: true
+  # Stage-2 整句重排引擎（可选，启用 role: reranker 模型插件时自动接管）：
+  # 敲键时保持 Stage-1 <5ms 零卡顿，手停 reranker_idle_ms 后后台用重排大模型（优先 GPU）对扩容候选池做多信号整句精修。
+  reranker: ""
+  reranker_weight: 1.0
+  reranker_topk: 36
+  reranker_idle_ms: 120
+  reranker_context: 180
+  reranker_gpu: true
+  # 通用 BPE 主模型（Large / Ultra 档）优先用 GPU；逐字对齐的小模型始终走 CPU。设 false 强制 CPU。
+  primary_gpu: true
+  reranker_min_syllables: 3
+  # Stage-1 长文实体复制偏置 + 本地衰减个人实体软记忆（<0.1ms，100% 离线，无需 Stage-2 也能消歧长距人名/术语）。
+  copy_bias: true
+  copy_bias_scale: 1.0
+  personal_memory: true
+  # 可选：句级路由 LoRA 领域专家槽 sidecar GGUF（空串表示关闭，零开销）。
+  lora_bank: ""

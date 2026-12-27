@@ -1,0 +1,195 @@
+#!/bin/bash
+# 构建 Release 版，产物在 build-release/。librime 由 scripts/build-librime.sh 带补丁编译；bin/ 里的 rime_deployer 等仍需按 INSTALL.md 准备。
+#
+# 构建后用 Developer ID 证书重新签名，并开启 Hardened Runtime。
+# 证书用 NOVA_SIGN_IDENTITY 指定；不指定时取钥匙串里第一张 "Developer ID Application" 证书。
+# 一张都没有就退回 ad-hoc 签名：能用，但系统把 Nova 当作来历不明的程序。
+#
+# 测试版：NOVA_PRERELEASE=beta.2 bash scripts/build-nova.sh，得到 1.0.6.3-beta.2。
+# CFBundleVersion 仍是数字部分（工程里的 CURRENT_PROJECT_VERSION，如 1.0.6.3），后缀写进 Info.plist 的
+# NovaPrerelease；「关于」、导出的日志、安装包文件名都显示完整版本号。GitHub Release 标成 prerelease。
+# 转正式版：同一个号码不带 NOVA_PRERELEASE 重新构建，1.0.6.3-beta.N 之后就是 1.0.6.3。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+NOVA_PRERELEASE="${NOVA_PRERELEASE:-}"
+if [ -n "$NOVA_PRERELEASE" ] && ! [[ "$NOVA_PRERELEASE" =~ ^(alpha|beta|rc)\.[0-9]+$ ]]; then
+  echo "NOVA_PRERELEASE 要写成 beta.N（或 alpha.N、rc.N）：$NOVA_PRERELEASE" >&2; exit 1
+fi
+# librime 带 Nova 补丁，每次构建前确认补丁在、库是新编的（增量编译，几秒）
+scripts/build-librime.sh
+# GPT-2 插件每次都重编（几秒）。以前只拷 lib/rime-plugins 里现成的那份，nova_lm.cc 改了也没进安装包（1.0.5.5 前发现）。
+nova-lm/build.sh
+NOVA_ARCHS="${NOVA_ARCHS:-arm64 x86_64}"
+xcodebuild -project Squirrel.xcodeproj -scheme Squirrel -configuration Release \
+  -derivedDataPath build-release ARCHS="$NOVA_ARCHS" ONLY_ACTIVE_ARCH=NO \
+  CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO NOVA_PRERELEASE="$NOVA_PRERELEASE" build
+
+APP=build-release/Build/Products/Release/Squirrel.app
+FW="$APP/Contents/Frameworks"
+SS="$APP/Contents/SharedSupport"
+
+# 使用引导（docs/onboarding.md）：单独的小 app，放在 Contents/Helpers/NovaGuide.app。先跑它的单元测试。
+scripts/test-guide.sh
+scripts/build-guide.sh "$APP"
+scripts/build-plugins-app.sh "$APP"
+
+# Nova 的方案、词库、Lua 和 GPT-2 模型都放进 app 的共享数据目录，用户目录（~/Library/NovaSquirrel）
+# 从空开始，只放用户自己的 *.custom.yaml、用户词库和学到的词。官方带的 luna、terra 这些方案去掉。
+# 词库由 scripts/wanxiang/setup-wanxiang.sh 生成，缓存在 .scratch/wanxiang；NOVA_DICT_DIR 可以换目录。
+# 不用万象语法模型（.gram，420 MB）：它只让整句多对约 0.6%。
+DICT="${NOVA_DICT_DIR:-.scratch/wanxiang}"
+# 辅助码插件（plugins/aux-*）的 codes.tsv 也在这里：核心内置保留自然码、小鹤、墨奇三种，其余在插件中心在线安装。
+AUX_SCHEMES="zrm flypy moqi"
+for f in nova_wx.dict.yaml nova_wx_jp.dict.yaml aux/nova_wx.base.txt $(for x in $AUX_SCHEMES; do echo "aux/nova_aux_$x.txt"; done); do
+  [ -f "$DICT/$f" ] || { echo "没有词库 ${DICT}/${f}。先运行 scripts/wanxiang/setup-wanxiang.sh。"; exit 1; }
+done
+scripts/fetch-model.sh
+LM="${NOVA_LM_DIR:-nova-lm/model}"
+(cd "$SS" && rm -rf build bopomofo* cangjie5* luna_* pinyin.yaml stroke* terra_* zhuyin.yaml essay.txt ./*.gram \
+  installation.yaml user.yaml lua nova_lm nova_aux nova_themes en_dicts nova_english.txt nova_shuangpin.txt plugins)
+cp nova-schema/nova.schema.yaml nova-schema/default.yaml nova-schema/symbols.yaml nova-schema/symbols.custom.yaml \
+  nova-schema/nova_lexicon.txt nova-schema/nova_quanpin.txt nova-schema/nova_rare.txt nova-schema/nova_word_readings.txt \
+  "$DICT/nova_wx.dict.yaml" "$DICT/nova_wx_jp.dict.yaml" "$SS/"
+mkdir -p "$SS/lua" "$SS/nova_lm" "$SS/nova_aux" "$SS/nova_themes" "$SS/en_dicts"
+cp nova-schema/lua/*.lua "$SS/lua/"
+# 中英混输的英文词库（rime-ice 的 en.dict.yaml、en_ext.dict.yaml）：lua/nova_english.lua 直接读文本，不编译。
+cp nova-schema/en_dicts/*.dict.yaml "$SS/en_dicts/"
+# 自带主题（sources/NovaTheme.swift 读）。Windows 安装包带的是同一份。
+cp nova-ui/themes/*.yaml "$SS/nova_themes/"
+# 换辅助码用的数据（sources/NovaAuxGen.swift 读）：词条表用 xz 压缩（39 MB → 11 MB），
+# NSData.decompressed(using: .lzma) 能直接解。自然码的表不用带：自然码用预编译的词库。
+python3 -I -c 'import lzma, sys; open(sys.argv[2], "wb").write(lzma.compress(open(sys.argv[1], "rb").read(), check=lzma.CHECK_CRC32, preset=9))' \
+  "$DICT/aux/nova_wx.base.txt" "$SS/nova_aux/nova_wx.base.xz"
+# 内置插件（docs/plugins.md）：双拼插件整个在仓库的 plugins/ 里；辅助码插件在仓库里只有 manifest，
+# codes.tsv 从词库缓存放进去，再按文件内容写 files:。最后用和导入时一样的规则校验一遍，不过就不出包。
+cp -R plugins "$SS/plugins"
+for x in $AUX_SCHEMES; do cp "$DICT/aux/nova_aux_$x.txt" "$SS/plugins/aux-$x/codes.tsv"; done
+python3 -I -B scripts/novaplugin.py seal "$SS"/plugins/aux-*
+python3 -I -B scripts/novaplugin.py check "$SS"/plugins/* --quanpin nova-schema/nova_quanpin.txt \
+  --base "$DICT/aux/nova_wx.base.txt" > "$SS/../plugins-check.txt" \
+  || { cat "$SS/../plugins-check.txt"; echo "内置插件没通过校验"; exit 1; }
+rm -f "$SS/../plugins-check.txt"
+cp "$LM/charmap.tsv" "$SS/nova_lm/"
+if [ "${NOVA_LM_BACKEND:-}" != "ane" ] && [ -f "$LM/gpt2.gguf" ]; then
+  cp "$LM/gpt2.gguf" "$SS/nova_lm/"
+fi
+# 默认不把 151 MB ANE 权重打进基础包；仅在显式开启 NOVA_BUNDLE_ANE_MODEL=1 或 NOVA_LM_BACKEND=ane 时打包。
+if [ "${NOVA_BUNDLE_ANE_MODEL:-0}" = "1" ] || [ "${NOVA_LM_BACKEND:-}" = "ane" ]; then
+  if [ -d "$LM/gpt2_ane.mlmodelc" ] && [ -f "$LM/gpt2_ane_aux.bin" ]; then
+    cp -R "$LM/gpt2_ane.mlmodelc" "$SS/nova_lm/"
+    cp "$LM/gpt2_ane_aux.bin" "$SS/nova_lm/"
+  else
+    echo "需要 $LM/gpt2_ane.mlmodelc 和 $LM/gpt2_ane_aux.bin（运行 nova-lm/tools/gguf_to_coreml.py 生成）。" >&2
+    exit 1
+  fi
+fi
+# 预先编好词库（SharedSupport/build），用户第一次切到 Nova 时不用等编译。--build 在当前目录里部署，
+# 会顺手写下 installation.yaml、user.yaml，不随 app 分发。
+(cd "$SS" && "$OLDPWD/$APP/Contents/MacOS/Squirrel" --build && rm -f installation.yaml user.yaml && rm -rf ./*.userdb)
+[ -f "$SS/build/nova_wx.table.bin" ] || { echo "预编译词库失败：$SS/build 里没有 nova_wx.table.bin"; exit 1; }
+# 词库源文件（178 MB）编好就不再需要：librime 找不到源文件时直接用 build 里的词库，
+# 用户的 nova.custom.yaml 改了拼写规则也只重编 prism，不碰词库。
+rm -f "$SS/nova_wx.dict.yaml" "$SS/nova_wx_jp.dict.yaml"
+echo "已放入 Nova 数据：$(du -sh "$SS" | cut -f1)"
+
+# GPT-2 标橙插件（nova-lm/build.sh 编出来的）。
+# dual / cpu 模式会连同它依赖的 Homebrew ggml、libomp 一起放进 app 并改成 @rpath；
+# 纯 ane 模式不依赖 ggml / libomp，仅放入插件并补上指向 Frameworks 的 rpath。
+PLUG=lib/rime-plugins/librime-nova-lm.dylib
+if [ -f "$PLUG" ]; then
+  GGML_DIR="${NOVA_GGML_DIR:-.scratch/ggml-universal}"
+  GGML=()
+  while IFS= read -r lib; do [ -n "$lib" ] && GGML+=("$lib"); done \
+    < <(otool -L "$PLUG" | awk '$1 ~ /libggml[^\/]*\.dylib$/ {print $1}' | sort -u)
+  OMP_DEP="$(otool -L "$PLUG" | awk '$1 ~ /libomp\.dylib$/ {print $1}' | head -n 1 || true)"
+  mkdir -p "$FW/rime-plugins"
+  rm -f "$FW"/libggml*.dylib "$FW/libomp.dylib"
+  rm -rf "$FW/rime-plugins/nova-lm"
+  cp "$PLUG" "$FW/rime-plugins/"
+  chmod u+w "$FW/rime-plugins/librime-nova-lm.dylib"
+  install_name_tool -add_rpath @loader_path/.. "$FW/rime-plugins/librime-nova-lm.dylib" 2>/dev/null || true
+
+  if [ "${#GGML[@]}" -gt 0 ]; then
+    mkdir -p "$FW/rime-plugins/nova-lm"
+    cp lib/rime-plugins/nova-lm/*.so "$FW/rime-plugins/nova-lm/"
+    CHANGES=()
+    for lib in "${GGML[@]}"; do
+      name="$(basename "$lib")"
+      if [ -f "$lib" ]; then
+        src="$lib"
+      elif [ -f "$GGML_DIR/lib/$name" ]; then
+        src="$GGML_DIR/lib/$name"
+      else
+        echo "插件链接的 $lib 不在 $GGML_DIR/lib。先运行 scripts/build-ggml.sh 和 nova-lm/build.sh 重编插件。" >&2
+        exit 1
+      fi
+      cp -L "$src" "$FW/$name"
+      chmod u+w "$FW/$name"
+      install_name_tool -id "@rpath/$name" "$FW/$name" 2>/dev/null || true
+      install_name_tool -add_rpath @loader_path "$FW/$name" 2>/dev/null || true
+      if [ "$lib" != "@rpath/$name" ]; then
+        CHANGES+=(-change "$lib" "@rpath/$name")
+      fi
+    done
+    if [ -n "$OMP_DEP" ]; then
+      OMP_SRC="$OMP_DEP"
+      [ -f "$OMP_SRC" ] || OMP_SRC="$(brew --prefix)/opt/libomp/lib/libomp.dylib"
+      cp -L "$OMP_SRC" "$FW/libomp.dylib"
+      chmod u+w "$FW/libomp.dylib"
+      install_name_tool -id @rpath/libomp.dylib "$FW/libomp.dylib" 2>/dev/null || true
+      if [ "$OMP_DEP" != "@rpath/libomp.dylib" ]; then
+        CHANGES+=(-change "$OMP_DEP" @rpath/libomp.dylib)
+      fi
+    fi
+    chmod u+w "$FW/rime-plugins/nova-lm"/*.so
+    if [ "${#CHANGES[@]}" -gt 0 ]; then
+      for f in "$FW"/libggml*.dylib "$FW/rime-plugins/librime-nova-lm.dylib" "$FW"/rime-plugins/nova-lm/*.so; do
+        install_name_tool "${CHANGES[@]}" "$f" 2>/dev/null || true
+      done
+    fi
+    for f in "$FW"/rime-plugins/nova-lm/*.so; do
+      install_name_tool -add_rpath @loader_path/../.. "$f" 2>/dev/null || true
+      for dep in $(otool -L "$f" | awk '$1 ~ /^@rpath\/libggml/ {print $1}' | sort -u); do
+        [ -f "$FW/${dep#@rpath/}" ] || { echo "$(basename "$f") 要的 ${dep#@rpath/} 不在 app 里。先运行 nova-lm/build.sh 重编插件。"; exit 1; }
+      done
+    done
+    for f in "$FW"/libggml*.dylib "$FW/rime-plugins/librime-nova-lm.dylib" "$FW"/rime-plugins/nova-lm/*.so; do
+      [ -f "$f" ] && codesign --force --sign - "$f"
+    done
+    [ -f "$FW/libomp.dylib" ] && codesign --force --sign - "$FW/libomp.dylib"
+    if otool -L "$FW"/libggml*.dylib "$FW/rime-plugins/librime-nova-lm.dylib" \
+         "$FW"/rime-plugins/nova-lm/*.so | grep -Eq '/opt/homebrew|/usr/local|\.scratch'; then
+      echo "打包后的 GPT-2 插件仍引用外部绝对路径"; exit 1
+    fi
+    echo "已放入 GPT-2 插件（ANE/CPU/Metal Universal）和 ggml。"
+  else
+    codesign --force --sign - "$FW/rime-plugins/librime-nova-lm.dylib"
+    if otool -L "$FW/rime-plugins/librime-nova-lm.dylib" | grep -Eq '/opt/homebrew|/usr/local|\.scratch'; then
+      echo "打包后的 ANE 插件仍引用外部绝对路径"; exit 1
+    fi
+    echo "已放入纯 ANE GPT-2 插件（无 ggml / libomp 依赖）。"
+  fi
+  codesign --force --sign - --entitlements resources/Squirrel.entitlements "$APP"
+fi
+IDENTITY="${NOVA_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+  | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1 || true)}"
+if [ -z "$IDENTITY" ]; then
+  echo "没有 Developer ID 证书，保留 ad-hoc 签名。"
+  exit 0
+fi
+
+# 由内到外签：先签插件和附带的命令行工具，最后签整个 app。
+for f in "$APP"/Contents/Frameworks/rime-plugins/*.dylib \
+         "$APP"/Contents/Frameworks/rime-plugins/nova-lm/*.so \
+         "$APP"/Contents/Frameworks/*.dylib \
+         "$APP"/Contents/MacOS/rime-install \
+         "$APP"/Contents/MacOS/rime_dict_manager \
+         "$APP"/Contents/MacOS/rime_deployer; do
+  [ -f "$f" ] && codesign --force --timestamp --options runtime --sign "$IDENTITY" "$f"
+done
+codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/Helpers/NovaGuide.app"
+codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/Helpers/NovaPlugins.app"
+codesign --force --timestamp --options runtime \
+  --entitlements resources/Squirrel.entitlements --sign "$IDENTITY" "$APP"
+codesign --verify --deep --strict "$APP"
+echo "已用 $IDENTITY 签名。"
