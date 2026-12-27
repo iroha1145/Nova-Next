@@ -7,7 +7,7 @@ CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -ffp-contract=off
 RIME_INC ?= ../librime/src
 BUILD ?= build
 
-CORE := src/model.cc src/layout.cc src/theme.cc src/skin_plan.cc
+CORE := src/model.cc src/layout.cc src/theme.cc src/skin_plan.cc src/tween.cc
 
 $(BUILD)/libnova_ui.a: $(CORE)
 	@mkdir -p $(BUILD)
@@ -15,7 +15,8 @@ $(BUILD)/libnova_ui.a: $(CORE)
 	$(CXX) $(CXXFLAGS) -c src/layout.cc -o $(BUILD)/layout.o
 	$(CXX) $(CXXFLAGS) -c src/theme.cc -o $(BUILD)/theme.o
 	$(CXX) $(CXXFLAGS) -c src/skin_plan.cc -o $(BUILD)/skin_plan.o
-	ar rcs $@ $(BUILD)/model.o $(BUILD)/layout.o $(BUILD)/theme.o $(BUILD)/skin_plan.o
+	$(CXX) $(CXXFLAGS) -c src/tween.cc -o $(BUILD)/tween.o
+	ar rcs $@ $(BUILD)/model.o $(BUILD)/layout.o $(BUILD)/theme.o $(BUILD)/skin_plan.o $(BUILD)/tween.o
 
 $(BUILD)/test_nova_ui: tests/test_nova_ui.cc $(BUILD)/libnova_ui.a include/nova_ui.h include/nova_skin.h
 	$(CXX) $(CXXFLAGS) tests/test_nova_ui.cc $(BUILD)/libnova_ui.a -o $@

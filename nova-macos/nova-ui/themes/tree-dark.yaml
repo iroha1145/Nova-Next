@@ -1,0 +1,50 @@
+# Nova 星语的主题。每个 .yaml 是一套主题，文件名就是主题的编号。
+# 曲线树：备选正挂在词下面，用由细变粗的曲线接到主线上；每个拿不准的词都看得到备选。
+version: 1
+name: "曲线树 深色"
+author: "Nova-Next"
+appearance: dark
+
+font:
+  size: 13
+  chip_weight: bold
+
+layout:
+  backdrop: panel
+  preedit_position: chip
+  edge: 12
+  column_gap: 11
+  row_height: 1.5
+  chip_height: 1.75
+  alt_scale: 0.85
+  alt_columns: all
+
+style:
+  card_radius: 10
+  chip_radius: 6
+  chip_padding: 8
+  connector: weight
+  branch: curve
+  badge: corner
+  share: on
+
+animation:
+  duration: 240
+
+colors:
+  blue: "#326ad9"
+  purple: "#7e46d6"
+  orange: "#cc6522"
+  green: "#1f8f62"
+  chip_text: "#ffffff"
+  focus: "#f5c518"
+  focus_text: "#000000"
+  alt_fill: "#26272d"
+  alt_hover: "#3b3d46"
+  card: "#1a1a1a"
+  text: "#ffffff"
+  dim: "#a1a1a6"
+  share: "#8f8f93"
+  branch: "#8c8a92"
+  preedit: "#c7c7cc"
+  border: "#3a3a3e"

@@ -64,8 +64,10 @@ std::wstring ThemeText(const std::shared_ptr<NovaUITheme>& theme,
 
 // nova-ui style for `style`: the theme's size and shapes when there is one.
 NovaUIStyle UIStyleOf(const NovaRenderer::Style& style) {
-  NovaUIStyle s = {style.font_size, style.linear ? 1 : 0,
-                   style.show_share ? 1 : 0};
+  NovaUIStyle s{};
+  s.font_size = style.font_size;
+  s.linear = style.linear ? 1 : 0;
+  s.show_share = style.show_share ? 1 : 0;
   if (style.theme) {
     nova_ui_theme_style(style.theme.get(), &s);
     s.font_size = s.font_size * 96.0 / 72.0;  // theme points -> logical px
@@ -111,6 +113,23 @@ void DrainDeferredSkins() {
     deferred_skins = skin->next;
     delete skin;
   }
+}
+
+double QpcMilliseconds() {
+  static const double per_ms = [] {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return double(f.QuadPart) / 1000.0;
+  }();
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  return double(now.QuadPart) / per_ms;
+}
+
+// Settings > Accessibility > Visual effects > Animation effects.
+bool SystemAnimates() {
+  BOOL on = TRUE;
+  return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0) || on;
 }
 
 bool IsRegularFile(const std::filesystem::path& file) {
@@ -280,6 +299,12 @@ struct NovaRenderer::Impl {
   const NovaUILayoutView* view = nullptr;
   const NovaUIRegions* regions = nullptr;
   const NovaUIContent* source = nullptr;
+  // Previous frame of the transition. It points into `layout`, so a replaced
+  // layout is only freed after the tween has moved on to the new one.
+  NovaUITween* tween = nova_ui_tween_new();
+  bool upward = false;
+
+  ~Impl() { nova_ui_tween_free(tween); }
 
   void ReleaseLayout() {
     if (layout)
@@ -303,7 +328,10 @@ struct NovaRenderer::Impl {
       return it->second.Get();
     std::wstring f = face;
     DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
-    if (role != NOVA_FONT_BODY) {
+    const bool body = role == NOVA_FONT_BODY || role == NOVA_FONT_CHIP;
+    if (role == NOVA_FONT_CHIP)
+      weight = DWRITE_FONT_WEIGHT_BOLD;
+    if (!body) {
       f = mono.empty() ? L"Consolas" : mono;
       if (role == NOVA_FONT_LABEL)
         weight = DWRITE_FONT_WEIGHT_MEDIUM;
@@ -332,7 +360,8 @@ struct NovaRenderer::Impl {
     dwrite->CreateTextLayout(text.c_str(), (UINT32)text.size(), fmt, 100000.0f,
                              100000.0f, &tl);
     // Apply font/latin consistently for both measurement and painting.
-    if (tl && role == NOVA_FONT_BODY && !latin.empty() && latin != face) {
+    if (tl && (role == NOVA_FONT_BODY || role == NOVA_FONT_CHIP) &&
+        !latin.empty() && latin != face) {
       auto is_latin = [](wchar_t c) {
         return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
                (c >= L'0' && c <= L'9') ||
@@ -384,6 +413,8 @@ static double MeasureCallbackV2(const char* text,
   return m.widthIncludingTrailingWhitespace;
 }
 
+double (*NovaRenderer::Clock)() = QpcMilliseconds;
+
 NovaRenderer::NovaRenderer() : impl_(new Impl) {}
 NovaRenderer::~NovaRenderer() {
   Reset();
@@ -398,8 +429,53 @@ void NovaRenderer::Reset() {
 }
 
 void NovaRenderer::ResetLayout() {
+  // Nothing on screen to move on from: the next layout appears at once.
+  nova_ui_tween_reset(impl_->tween);
+  ReleaseLayout();
+}
+
+void NovaRenderer::ReleaseLayout() {
   impl_->ReleaseLayout();
   width_ = height_ = left_ = top_ = 0;
+}
+
+bool NovaRenderer::Animating() const {
+  return impl_->view && nova_ui_tween_running(impl_->tween, Clock());
+}
+
+bool NovaRenderer::SettleTransition() {
+  const auto& d = *impl_;
+  if (!d.view || d.skin || Animating())
+    return false;
+  const bool resized = width_ != d.view->width || height_ != d.view->height;
+  width_ = d.view->width;
+  height_ = d.view->height;
+  left_ = top_ = 0;
+  return resized;
+}
+
+// Hand the new layout to the transition, and leave room for what is still
+// fading out. Skins draw their frame around a fixed layout, so they skip it.
+void NovaRenderer::Retarget(bool upward) {
+  Impl& d = *impl_;
+  if (d.skin || upward != d.upward)
+    nova_ui_tween_reset(d.tween);
+  d.upward = upward;
+  double duration = 0;
+  if (d.style.animate && !d.skin && d.style.theme && SystemAnimates()) {
+    const char* value =
+        nova_ui_theme_get(d.style.theme.get(), "animation/duration");
+    duration = value ? atof(value) : 0;
+  }
+  const bool backdrop = d.regions && d.regions->has_backdrop;
+  const double now = Clock();
+  nova_ui_tween_set(d.tween, d.view,
+                    backdrop ? &d.regions->backdrop_rect : nullptr,
+                    upward ? 1 : 0, now, duration);
+  if (d.skin)
+    return;
+  nova_ui_tween_extent(d.tween, now, &width_, &height_);
+  top_ = upward ? height_ - d.view->height : 0;
 }
 
 void NovaRenderer::ClearContent(const Style& style) {
@@ -436,6 +512,10 @@ bool NovaRenderer::has_skin() const {
   return impl_->view && impl_->skin;
 }
 
+bool NovaRenderer::has_backdrop() const {
+  return impl_->view && impl_->regions && impl_->regions->has_backdrop;
+}
+
 const nova_skin::Layout* NovaRenderer::skin_layout() const {
   return has_skin() ? &impl_->decoration : nullptr;
 }
@@ -470,6 +550,12 @@ void NovaRenderer::FitMargins(double left,
 }
 
 double NovaRenderer::FullHeight(const Style& style) {
+  if (style.theme) {
+    NovaUILayoutOptions opt{};
+    opt.show_share = style.show_share ? 1 : 0;
+    opt.font_scale = 96.0 / 72.0;
+    return nova_ui_theme_full_height(style.theme.get(), &opt);
+  }
   NovaUIStyle s = UIStyleOf(style);
   return nova_ui_full_height(&s);
 }
@@ -484,10 +570,18 @@ bool NovaRenderer::Build(IDWriteFactory* dwrite,
                          const Style& style,
                          double max_width,
                          bool upward) {
-  ResetLayout();
-  if (!dwrite)
+  if (!dwrite) {
+    ResetLayout();
     return false;
+  }
   Impl& d = *impl_;
+  // The old content is no longer needed; BuildContent replaces the layout once
+  // the transition has taken over what was on screen.
+  if (d.content) {
+    nova_ui_content_free(d.content);
+    d.content = nullptr;
+    d.source = nullptr;
+  }
 
   // --- assemble content from the context (strings stay alive in this scope)
   // ---
@@ -549,8 +643,10 @@ bool NovaRenderer::Build(IDWriteFactory* dwrite,
   in.label_count = (int)count;
 
   d.content = nova_ui_assemble(&in);
-  if (!d.content)
+  if (!d.content) {
+    ResetLayout();
     return false;
+  }
   return BuildContent(dwrite, nova_ui_content_view(d.content), style, max_width,
                       upward);
 }
@@ -583,26 +679,28 @@ bool NovaRenderer::BuildContent(IDWriteFactory* dwrite,
   if (d.dwrite != dwrite || d.face != face || d.latin != latin ||
       d.mono != mono || d.ui.font_size != ui.font_size) {
     d.formats.clear();
+    nova_ui_tween_reset(d.tween);
   }
   d.dwrite = dwrite;
   DrainDeferredSkins();
   const bool theme_changed = d.style.theme != style.theme ||
                              d.style.theme_path != style.theme_path ||
                              d.style.skin_window != style.skin_window;
-  if (theme_changed)
+  if (theme_changed) {
     DisableSkin();
+    nova_ui_tween_reset(d.tween);
+  }
   d.style = style;
   d.ui = ui;
   d.face = face;
   d.latin = latin;
   d.mono = mono;
   d.source = view;
-  if (d.layout) {
-    nova_ui_layout_free(d.layout);
-    d.layout = nullptr;
-    d.view = nullptr;
-    d.regions = nullptr;
-  }
+  const std::unique_ptr<NovaUILayout, decltype(&nova_ui_layout_free)> previous(
+      d.layout, nova_ui_layout_free);
+  d.layout = nullptr;
+  d.view = nullptr;
+  d.regions = nullptr;
   if (style.theme) {
     NovaUILayoutOptions opt{};
     opt.linear = style.linear ? 1 : 0;
@@ -651,6 +749,7 @@ bool NovaRenderer::BuildContent(IDWriteFactory* dwrite,
       DisableSkin();
     }
   }
+  Retarget(upward);
   return true;
 }
 
@@ -658,7 +757,7 @@ bool NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
   const Impl& d = *impl_;
   if (!rt || !d.view)
     return true;
-  const NovaUILayoutView& v = *d.view;
+  const NovaUILayoutView& v = *nova_ui_tween_view(d.tween, Clock());
   const NovaUITheme* theme = d.style.theme.get();
   float old_dx, old_dy;
   rt->GetDpi(&old_dx, &old_dy);
@@ -676,8 +775,22 @@ bool NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
     rt->SetDpi(old_dx, old_dy);
     return false;
   }
+  auto blend = [theme](NovaUIColor color, NovaUIColor other, double mix,
+                       double fade) {
+    D2D1_COLOR_F c = ColorOf(theme, color);
+    if (mix > 0) {
+      const D2D1_COLOR_F o = ColorOf(theme, other);
+      const float m = (float)mix;
+      c.r += (o.r - c.r) * m;
+      c.g += (o.g - c.g) * m;
+      c.b += (o.b - c.b) * m;
+      c.a += (o.a - c.a) * m;
+    }
+    c.a *= (float)(1 - (std::min)((std::max)(fade, 0.0), 1.0));
+    return c;
+  };
   auto fill = [&](const NovaUIBox& b, NovaUIColor color) {
-    brush->SetColor(ColorOf(theme, color));
+    brush->SetColor(blend(color, b.mix_color, b.mix, b.fade));
     D2D1_RECT_F r = D2D1::RectF((float)b.rect.x, (float)b.rect.y,
                                 (float)(b.rect.x + b.rect.width),
                                 (float)(b.rect.y + b.rect.height));
@@ -689,15 +802,29 @@ bool NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
   };
 
   const bool skinned = d.skin && d.skin->api->paint(d.skin->handle, rt);
-  if (!skinned && d.regions && d.regions->has_backdrop) {
-    NovaUIBox card = {d.regions->backdrop_rect,
-                      nova_ui_style_corner_radius(&d.ui), NOVA_COLOR_CARD};
+  NovaUIBox card{};
+  card.radius = nova_ui_style_corner_radius(&d.ui);
+  bool has_card = !skinned && nova_ui_tween_backdrop(d.tween, &card.rect);
+  if (!has_card && !skinned && v.card) {
+    card.rect = {0, 0, v.width, v.height};
+    has_card = true;
+  }
+  if (has_card) {
     fill(card, NOVA_COLOR_CARD);
-  } else if (!skinned && v.card) {
-    NovaUIBox card = {{0, 0, v.width, v.height},
-                      nova_ui_style_corner_radius(&d.ui),
-                      NOVA_COLOR_CARD};
-    fill(card, NOVA_COLOR_CARD);
+    if (theme && nova_ui_theme_has_color(theme, NOVA_COLOR_BORDER)) {
+      // One physical pixel, inside the card.
+      const float line = 1 / scale, inset = line / 2;
+      const auto& r = card.rect;
+      const float radius = (std::max)(0.0f, (float)card.radius - inset);
+      brush->SetColor(ColorOf(theme, NOVA_COLOR_BORDER));
+      rt->DrawRoundedRectangle(
+          D2D1::RoundedRect(
+              D2D1::RectF((float)r.x + inset, (float)r.y + inset,
+                          (float)(r.x + r.width) - inset,
+                          (float)(r.y + r.height) - inset),
+              radius, radius),
+          brush.Get(), line);
+    }
   }
   if (d.regions && d.regions->has_divider) {
     const auto& r = *d.regions;
@@ -709,9 +836,30 @@ bool NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
   for (int i = 0; i < v.link_count; i++)
     fill(v.links[i], v.links[i].color);
 
+  ComPtr<ID2D1Factory> factory;
+  rt->GetFactory(&factory);
+  for (int i = 0; factory && i < v.ribbon_count; i++) {
+    const NovaUIRibbon& r = v.ribbons[i];
+    NovaUIPoint p[8];
+    nova_ui_ribbon_outline(&r, p);
+    auto at = [&p](int n) { return D2D1::Point2F((float)p[n].x, (float)p[n].y); };
+    ComPtr<ID2D1PathGeometry> geo;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(factory->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sink)))
+      continue;
+    sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+    sink->BeginFigure(at(0), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddBezier(D2D1::BezierSegment(at(1), at(2), at(3)));
+    sink->AddLine(at(4));
+    sink->AddBezier(D2D1::BezierSegment(at(5), at(6), at(7)));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close()))
+      continue;
+    brush->SetColor(blend(r.color, r.color, 0, r.fade));
+    rt->FillGeometry(geo.Get(), brush.Get());
+  }
+
   if (v.path_count > 0) {
-    ComPtr<ID2D1Factory> factory;
-    rt->GetFactory(&factory);
     ComPtr<ID2D1PathGeometry> geo;
     if (factory && SUCCEEDED(factory->CreatePathGeometry(&geo))) {
       ComPtr<ID2D1GeometrySink> sink;
@@ -766,9 +914,9 @@ bool NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
     auto tl = dm.TextLayout(w, r.font, (float)r.font_size);
     if (!tl)
       continue;
-    brush->SetColor(ColorOf(theme, r.color));
+    brush->SetColor(blend(r.color, r.mix_color, r.mix, r.fade));
     if (r.hl_start >= 0 && r.hl_end > r.hl_start) {
-      hl_brush->SetColor(ColorOf(theme, r.hl_color));
+      hl_brush->SetColor(blend(r.hl_color, r.hl_color, 0, r.fade));
       UINT32 start = (UINT32)r.hl_start;
       UINT32 len = (UINT32)(r.hl_end - r.hl_start);
       if (start < w.size()) {
@@ -794,6 +942,7 @@ int NovaRenderer::HitTest(double x, double y) const {
   x -= left_;
   y -= top_;
   const NovaUILayoutView& v = *impl_->view;
+  // Clicks go to where things are heading, not to where they are mid-flight.
   // first match wins, same as the Mac panel
   for (int i = 0; i < v.hit_count; i++) {
     const NovaUIRect& r = v.hits[i].rect;

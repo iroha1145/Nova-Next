@@ -36,6 +36,9 @@ class NovaRenderer {
     // Live panels prepare images off-thread. Windowless callers are
     // synchronous.
     HWND skin_window = nullptr;
+    // Play the theme's transition. Only for callers that keep repainting while
+    // Animating() is true; everyone else gets the finished picture.
+    bool animate = false;
   };
 
   NovaRenderer();
@@ -62,7 +65,9 @@ class NovaRenderer {
   void ResetLayout();
   void ClearContent(const Style& style);
   bool WaitingForContent() const;
-  // Logical size of the panel (valid after a successful Build).
+  // Logical size of the window (valid after a successful Build): the layout,
+  // plus skin margins, plus whatever the running transition still shows of the
+  // previous layout. The layout itself starts at content_left/content_top.
   double width() const { return width_; }
   double height() const { return height_; }
 
@@ -74,6 +79,8 @@ class NovaRenderer {
   double content_height() const;
   double content_left() const { return left_; }
   double content_top() const { return top_; }
+  // An opaque card behind the tree, so the panel must not cover the caret.
+  bool has_backdrop() const;
   void FitMargins(double left,
                   double top,
                   double right,
@@ -83,6 +90,14 @@ class NovaRenderer {
   // Wake-up only. The next layout consumes this view's own result, if ready.
   static constexpr UINT kSkinReady = WM_APP + 3;
   bool SkinReady() const;
+
+  // Transition between two layouts (theme animation/duration). While it runs,
+  // repaint on a timer; when it ends, call SettleTransition and resize the
+  // window if that returns true.
+  bool Animating() const;
+  bool SettleTransition();
+  // Milliseconds, monotonic. Replaced by the offline tools to step frames.
+  static double (*Clock)();
 
   // Paint at the render target's origin. `scale` = dpi / 96.
   // False requests a refresh with the original theme and window size.
@@ -101,6 +116,9 @@ class NovaRenderer {
   struct Impl;
 
  private:
+  void ReleaseLayout();
+  void Retarget(bool upward);
+
   Impl* impl_;
   double width_ = 0, height_ = 0;
   double left_ = 0, top_ = 0;

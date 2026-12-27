@@ -213,6 +213,7 @@ void nova_ui_default_color(NovaUIColor color, double rgba[4]) {
     case NOVA_COLOR_PREEDIT: grey(1); break;
     case NOVA_COLOR_DIVIDER: grey(0.55); break;
     case NOVA_COLOR_CONNECTOR: grey(0.55); break;
+    case NOVA_COLOR_BORDER: grey(0.25); break;
     default: grey(0); break;
   }
 }

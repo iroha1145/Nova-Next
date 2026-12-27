@@ -64,9 +64,9 @@ static void forget_theme(const np::Plugin& p) {
       nova_theme::paths_equal(resolved.native(),
                               (p.dir / L"theme.yaml").native())) {
     if (nova_theme::light_id() == id)
-      nova_theme::set_light_id(L"light");
+      nova_theme::set_light_id(nova_theme::kDefaultLight);
     if (nova_theme::dark_id() == id)
-      nova_theme::set_dark_id(L"dark");
+      nova_theme::set_dark_id(nova_theme::kDefaultDark);
     if (nova_theme::selection() == id)
       nova_theme::set_selection(nova_theme::kAuto);
   }

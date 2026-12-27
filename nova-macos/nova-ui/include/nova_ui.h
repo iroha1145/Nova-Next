@@ -43,6 +43,7 @@ typedef enum {
   NOVA_COLOR_PREEDIT,    /* 编码/拼音行文字（可选，未设时回退 PRIMARY） */
   NOVA_COLOR_DIVIDER,    /* 编码行与候选区分割线（可选，未设时回退 BRANCH） */
   NOVA_COLOR_CONNECTOR,  /* 词块间连接线统一色（可选，未设时跟随右侧词块语义色） */
+  NOVA_COLOR_BORDER,     /* 底板的 1 像素描边（可选，未设时不描；用 nova_ui_theme_has_color 判断） */
   NOVA_COLOR_COUNT
 } NovaUIColor;
 
@@ -55,7 +56,8 @@ typedef enum {
   NOVA_FONT_BODY = 0, /* 正文，字号由平台传入 */
   NOVA_FONT_LABEL,    /* 序号、页码、注释：等宽数字，字号 round(正文 * 0.68) */
   NOVA_FONT_SHARE,    /* 词频比例：等宽数字，字号 round(正文 * 0.62) */
-  NOVA_FONT_LETTER    /* 原始字母行：等宽，字号 round(正文 * 0.9) */
+  NOVA_FONT_LETTER,   /* 原始字母行：等宽，字号 round(正文 * 0.9) */
+  NOVA_FONT_CHIP      /* 词块上的字：和正文同一个字体，粗体；只有主题写了 font/chip_weight: bold 才会用到 */
 } NovaUIFont;
 
 /* 某个角色的字号（点）。 */
@@ -226,21 +228,29 @@ typedef enum {
 
 typedef enum {
   NOVA_PREEDIT_AUTO = 0, /* 默认：编码/拼音行贴近插入光标 */
-  NOVA_PREEDIT_TOP = 1   /* 固定在候选区上方，整窗仍可上移到光标上方 */
+  NOVA_PREEDIT_TOP = 1,  /* 固定在候选区上方，整窗仍可上移到光标上方 */
+  NOVA_PREEDIT_CHIP = 2  /* 拆到各个词块上方；只有曲线树支持，其他画法按 AUTO */
 } NovaUIPreeditPosition;
 
 typedef enum {
   NOVA_CONNECTOR_BAR = 0,  /* 默认：3px 实条 */
   NOVA_CONNECTOR_LINE = 1, /* 1px 细线 */
   NOVA_CONNECTOR_DOT = 2,  /* 居中 4px 圆点 */
-  NOVA_CONNECTOR_NONE = 3  /* 隐藏词块间连线 */
+  NOVA_CONNECTOR_NONE = 3, /* 隐藏词块间连线 */
+  NOVA_CONNECTOR_WEIGHT = 4 /* 粗细跟着右侧词块的词频比例走 */
 } NovaUIConnectorStyle;
 
 typedef enum {
   NOVA_BRANCH_ROUNDED = 0, /* 默认：圆角折线 */
   NOVA_BRANCH_SQUARE = 1,  /* 直角折线 */
-  NOVA_BRANCH_NONE = 2     /* 隐藏分支线，仅保留缩进 */
+  NOVA_BRANCH_NONE = 2,    /* 隐藏分支线，仅保留缩进 */
+  NOVA_BRANCH_CURVE = 3    /* 曲线树：备选正挂在词下面，从主线分出由细变粗的曲线，见 layout.cc 的 AddCurveTree */
 } NovaUIBranchStyle;
+
+typedef enum {
+  NOVA_BADGE_INLINE = 0, /* 默认：重排改写过的词，字后面跟一个 ✦ */
+  NOVA_BADGE_CORNER = 1  /* 右上角一个小圆标，紫色的词也有；只有曲线树支持 */
+} NovaUIBadgeStyle;
 
 typedef enum {
   NOVA_DIVIDER_NONE = 0, /* 默认：无分割线 */
@@ -279,6 +289,13 @@ typedef struct {
   NovaUIRect rect;
   double radius;
   NovaUIColor color;
+  /* 以下几项给动画用，清零就是普通的静态矩形。
+   * fade：0 不透明，1 全透明。mix：往 mix_color 混多少，0 不混（过渡中的颜色）。
+   * key：这一项在前后两次排版里的身份，0 表示不做过渡。 */
+  double fade;
+  double mix;
+  NovaUIColor mix_color;
+  unsigned long long key;
 } NovaUIBox;
 
 typedef struct {
@@ -294,7 +311,30 @@ typedef struct {
   double x;
   /* 基线的 y。画的时候原点就是基线，字体回退不会让行之间错位。 */
   double baseline;
+  /* 同 NovaUIBox。 */
+  double fade;
+  double mix;
+  NovaUIColor mix_color;
+  unsigned long long key;
 } NovaUIRun;
+
+/* 由细变粗的曲线：从 (x0, y0) 出发，在 (x1, y1) 处宽 width。填充，不描边；
+ * 轮廓用 nova_ui_ribbon_outline 算。unit 是这套尺寸相对 13 号字的倍数。 */
+typedef struct {
+  double x0, y0, x1, y1;
+  double width;
+  double unit;
+  NovaUIColor color;
+  double fade;
+  unsigned long long key;
+} NovaUIRibbon;
+
+typedef struct {
+  double x, y;
+} NovaUIPoint;
+
+/* 依次是：起点；去程的两个控制点和终点上沿；终点下沿；回程的两个控制点和终点。最后闭合回起点。 */
+void nova_ui_ribbon_outline(const NovaUIRibbon* ribbon, NovaUIPoint out[8]);
 
 typedef enum { NOVA_PATH_MOVE = 0, NOVA_PATH_LINE, NOVA_PATH_CURVE } NovaUIPathKind;
 /* 分支路径：MOVE/LINE 用 (x, y)；CURVE 是三次贝塞尔，终点 (x, y)，控制点 (c1x, c1y)、(c2x, c2y)。
@@ -324,7 +364,7 @@ typedef struct {
   /* 只有普通列表和状态消息有底色（整块圆角 nova_ui_corner_radius，CARD 色）；
    * 树直接浮在文字下方，没有边缘可以跳动。 */
   int card;
-  /* 绘制顺序：card 底色 -> links（填充矩形）-> path 描边 -> boxes（圆角矩形）-> runs。 */
+  /* 绘制顺序：card 底色 -> links（填充矩形）-> ribbons -> path 描边 -> boxes（圆角矩形）-> runs。 */
   const NovaUIBox* links;
   int link_count;
   const NovaUIPathSeg* path;
@@ -335,6 +375,9 @@ typedef struct {
   int run_count;
   const NovaUIHit* hits;
   int hit_count;
+  /* 曲线树的分支。只有主题用 style/branch: curve 时才有。 */
+  const NovaUIRibbon* ribbons;
+  int ribbon_count;
 } NovaUILayoutView;
 
 typedef struct {
@@ -376,8 +419,31 @@ const NovaUILayoutView* nova_ui_layout_view(const NovaUILayout* layout);
 const NovaUIRegions* nova_ui_layout_regions(const NovaUILayout* layout);
 void nova_ui_layout_free(NovaUILayout* layout);
 
+/* ---- 过渡动画 ----
+ * 平台每次排完版调一次 set，之后每一帧用 view 取当前该画的样子。按 key 把前后两次排版里的同一项对上：
+ * 还在的挪过去、换颜色，新来的淡入，没了的淡出。时间由平台传（毫秒，只要单调递增）。 */
+typedef struct NovaUITween NovaUITween;
+NovaUITween* nova_ui_tween_new(void);
+void nova_ui_tween_free(NovaUITween* tween);
+/* 丢掉上一次的画面：下一次 set 直接显示，不做过渡。 */
+void nova_ui_tween_reset(NovaUITween* tween);
+/* backdrop 是底板（没有底板传 NULL）。upward 时面板的下边不动，旧画面按高度差平移。
+ * 没有上一次的画面、target 里没有带 key 的项、duration_ms <= 0 时直接跳到 target。
+ * target 指向的排版要活到下一次 set / reset 返回之后，才能释放。 */
+void nova_ui_tween_set(NovaUITween* tween, const NovaUILayoutView* target, const NovaUIRect* backdrop, int upward,
+                       double now_ms, double duration_ms);
+/* 当前这一帧。hits、width、height 始终是 target 的。返回值到下一次调用同一个 tween 的函数之前有效。 */
+const NovaUILayoutView* nova_ui_tween_view(NovaUITween* tween, double now_ms);
+/* 当前的底板；没有时返回 0。在 view 之后调。 */
+int nova_ui_tween_backdrop(const NovaUITween* tween, NovaUIRect* rect);
+int nova_ui_tween_running(const NovaUITween* tween, double now_ms);
+/* 过渡期间窗口至少要这么大，正在淡出的旧画面才不会被切掉。结束后等于 target 的大小。 */
+void nova_ui_tween_extent(const NovaUITween* tween, double now_ms, double* width, double* height);
+
 /* 词块加满备选的高度，用来判断光标下方放不放得下。 */
 double nova_ui_full_height(const NovaUIStyle* style);
+/* 同上，按主题算（曲线树和拼音拆到词上时更高）。theme 为 NULL 时用默认主题。 */
+double nova_ui_theme_full_height(const NovaUITheme* theme, const NovaUILayoutOptions* options);
 /* 默认形状的圆角和留白。按主题画时用下面带 style 的版本。 */
 double nova_ui_corner_radius(void);
 double nova_ui_edge(void);

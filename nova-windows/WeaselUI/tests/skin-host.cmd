@@ -23,7 +23,7 @@ if not exist "%include_ui%\nova_ui.h" goto usage
 if defined exported if not exist "%exported%\skin.yaml" goto usage
 set "sources="
 if exist "%ui%\layout.cc" (
-  set sources="%ui%\layout.cc" "%ui%\model.cc" "%ui%\theme.cc"
+  set sources="%ui%\layout.cc" "%ui%\model.cc" "%ui%\theme.cc" "%ui%\tween.cc"
 ) else (
   if exist "%ui%\nova-ui.lib" set sources="%ui%\nova-ui.lib"
   if not exist "%ui%" goto usage

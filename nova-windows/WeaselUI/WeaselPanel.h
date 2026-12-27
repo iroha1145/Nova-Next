@@ -39,6 +39,7 @@ class WeaselPanel {
   static const int AUTOHIDE_TIMER = 20241107;
   static const int IDLE_TIMER = 20241210;
   static const int SKIN_GAP_TIMER = 20261216;
+  static const int NOVA_ANIM_TIMER = 20261227;
 
   HWND hwnd() const;
 
@@ -56,6 +57,8 @@ class WeaselPanel {
   bool _NovaWanted() const;
   void _Refresh(bool skin_ready);
   void _RefreshNova(bool skin_ready);
+  bool _PlaceNova();
+  void _StepNovaAnimation();
   bool _SetNovaInputMask(const CSize& size, const RECT& content);
   void _ClearNovaInputMask();
   void _NovaPerform(int hit_index);
@@ -149,6 +152,7 @@ class WeaselPanel {
   bool m_nova_upward = false;
   bool m_nova_tracking = false;
   int m_nova_left = 0;
+  RECT m_nova_work{0, 0, 1920, 1080};
   double m_nova_max_width = 0;
   bool m_gdi_fallback = false;
   HWND m_parent_hwnd = nullptr;

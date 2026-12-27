@@ -6,8 +6,8 @@
 //
 // 选择存在 HKCU\Software\Nova：
 //   NovaTheme          主题编号，或 "auto"（跟随系统，默认）
-//   NovaThemeLight     跟随系统时浅色用哪套（默认 light）
-//   NovaThemeDark      跟随系统时深色用哪套（默认 dark）
+//   NovaThemeLight     跟随系统时浅色用哪套（默认 kDefaultLight）
+//   NovaThemeDark      跟随系统时深色用哪套（默认 kDefaultDark）
 //   NovaThemePath      选中主题为插件时经设置页校验后的 theme.yaml
 //   路径（非插件为空） NovaThemeLightPath 浅色槽位为插件时经校验的 theme.yaml
 //   路径 NovaThemeDarkPath  深色槽位为插件时经校验的 theme.yaml 路径
@@ -53,6 +53,8 @@ namespace fs = std::filesystem;
 constexpr wchar_t kRegKey[] = L"Software\\Nova";
 constexpr wchar_t kPluginPathsKey[] = L"Software\\Nova\\NovaThemePluginPaths";
 constexpr wchar_t kAuto[] = L"auto";
+constexpr wchar_t kDefaultLight[] = L"tree-light";
+constexpr wchar_t kDefaultDark[] = L"tree-dark";
 
 inline std::wstring reg_string(HKEY root,
                                const wchar_t* subkey,
@@ -93,11 +95,11 @@ inline std::wstring selection() {
 }
 inline std::wstring light_id() {
   std::wstring v = reg_string(HKEY_CURRENT_USER, L"NovaThemeLight");
-  return v.empty() ? L"light" : v;
+  return v.empty() ? kDefaultLight : v;
 }
 inline std::wstring dark_id() {
   std::wstring v = reg_string(HKEY_CURRENT_USER, L"NovaThemeDark");
-  return v.empty() ? L"dark" : v;
+  return v.empty() ? kDefaultDark : v;
 }
 inline std::wstring selection_path() {
   return reg_string(HKEY_CURRENT_USER, L"NovaThemePath");

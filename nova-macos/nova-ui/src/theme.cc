@@ -56,6 +56,9 @@ const Field kFields[] = {
       NOVA_THEME_NUMBER, 0, 40, 1, nullptr},
      NOVA_COLOR_COUNT, nullptr, false, false, 8},
 
+    {{"font/chip_weight", "字体", "词块字重", "normal 常规 / bold 粗体", NOVA_THEME_CHOICE, 0, 0, 0, "normal,bold"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+
     // L1: 布局
     {{"layout/mode", "布局", "候选形态", "segmented 分词词块 / classic 传统列表（v2 预留）", NOVA_THEME_CHOICE, 0, 0, 0,
       "segmented,classic"},
@@ -63,8 +66,9 @@ const Field kFields[] = {
     {{"layout/backdrop", "布局", "底板范围", "auto 仅列表有底板 / panel 整窗底板 / main_row 仅主词块行底板",
       NOVA_THEME_CHOICE, 0, 0, 0, "auto,panel,main_row"},
      NOVA_COLOR_COUNT, nullptr, false, false, 0},
-    {{"layout/preedit_position", "布局", "编码行位置", "auto 贴近光标 / top 固定在候选上方", NOVA_THEME_CHOICE, 0, 0,
-      0, "auto,top"},
+    {{"layout/preedit_position", "布局", "编码行位置",
+      "auto 贴近光标 / top 固定在候选上方 / chip 拆到每个词上方（仅曲线树）", NOVA_THEME_CHOICE, 0, 0, 0,
+      "auto,top,chip"},
      NOVA_COLOR_COUNT, nullptr, false, false, 0},
     {{"layout/preedit_gap", "布局", "编码与候选间距", "编码行与候选区之间的垂直间距（逻辑像素）", NOVA_THEME_NUMBER, 0,
       64, 1, nullptr},
@@ -77,6 +81,11 @@ const Field kFields[] = {
      NOVA_COLOR_COUNT, "shape/row_height", false, false, 0},
     {{"layout/chip_height", "布局", "词块高度", "词块高是字号的几倍", NOVA_THEME_NUMBER, 1.1, 2.5, 0.05, nullptr},
      NOVA_COLOR_COUNT, "shape/chip_height", false, false, 0},
+    {{"layout/alt_scale", "布局", "备选大小", "备选字号是正文的几倍（仅曲线树）", NOVA_THEME_NUMBER, 0.6, 1, 0.05, nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"layout/alt_columns", "布局", "备选列", "active 只挂能按数字选的那一列 / all 每个拿不准的词都挂（仅曲线树）",
+      NOVA_THEME_CHOICE, 0, 0, 0, "active,all"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
     {{"layout/item_gap", "布局", "候选项间距", "v1.5 预留", NOVA_THEME_NUMBER, 0, 24, 1, nullptr},
      NOVA_COLOR_COUNT, nullptr, false, true, 0},
     {{"layout/candidate_direction", "布局", "备选排列方向", "v2 预留：vertical 竖排 / horizontal 横排",
@@ -90,11 +99,11 @@ const Field kFields[] = {
      NOVA_COLOR_COUNT, "shape/chip_radius", false, false, 0},
     {{"style/chip_padding", "样式", "词块左右留白", "", NOVA_THEME_NUMBER, 2, 24, 1, nullptr},
      NOVA_COLOR_COUNT, "shape/chip_padding", false, false, 0},
-    {{"style/connector", "样式", "词块连接线", "bar 粗条 / line 细线 / dot 圆点 / none 隐藏", NOVA_THEME_CHOICE, 0, 0,
-      0, "bar,line,dot,none"},
+    {{"style/connector", "样式", "词块连接线", "bar 粗条 / line 细线 / dot 圆点 / none 隐藏 / weight 粗细跟着比例走",
+      NOVA_THEME_CHOICE, 0, 0, 0, "bar,line,dot,none,weight"},
      NOVA_COLOR_COUNT, nullptr, false, false, 0},
-    {{"style/branch", "样式", "树分支线", "rounded 圆角折线 / square 直角折线 / none 隐藏", NOVA_THEME_CHOICE, 0, 0, 0,
-      "rounded,square,none"},
+    {{"style/branch", "样式", "树分支线", "rounded 圆角折线 / square 直角折线 / none 隐藏 / curve 曲线树",
+      NOVA_THEME_CHOICE, 0, 0, 0, "rounded,square,none,curve"},
      NOVA_COLOR_COUNT, nullptr, false, false, 0},
     {{"style/divider", "样式", "分割线", "none 无 / line 编码行与候选区间水平细线", NOVA_THEME_CHOICE, 0, 0, 0,
       "none,line"},
@@ -108,6 +117,12 @@ const Field kFields[] = {
     {{"style/preview_alt", "样式", "预测候选列", "自动挂出的预测列样式：dashed 虚线框 / solid 无虚线",
       NOVA_THEME_CHOICE, 0, 0, 0, "dashed,solid"},
      NOVA_COLOR_COUNT, "shape/preview_alt", false, false, 0},
+    {{"style/share", "样式", "比例数字", "auto 跟随设置 / on 总是显示：词和备选下面的词频比例", NOVA_THEME_CHOICE, 0, 0,
+      0, "auto,on"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/badge", "样式", "改写标记", "inline 字后面的 ✦ / corner 右上角圆标（仅曲线树）", NOVA_THEME_CHOICE, 0, 0, 0,
+      "inline,corner"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
     {{"style/candidate_container", "样式", "候选列容器", "v1.5 预留：pills 独立胶囊 / card 连续卡片", NOVA_THEME_CHOICE,
       0, 0, 0, "pills,card"},
      NOVA_COLOR_COUNT, nullptr, false, true, 0},
@@ -117,6 +132,10 @@ const Field kFields[] = {
     {{"style/label_format", "样式", "序号格式", "v1.5 预留：plain / dot / none", NOVA_THEME_CHOICE, 0, 0, 0,
       "plain,dot,none"},
      NOVA_COLOR_COUNT, nullptr, false, true, 0},
+
+    {{"animation/duration", "动画", "过渡时长", "毫秒，0 关闭；系统关了动画效果时也不播（仅曲线树）", NOVA_THEME_NUMBER, 0,
+      600, 20, nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
 
     // L0: 颜色
     {{"colors/blue", "颜色", "普通词块", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
@@ -153,6 +172,8 @@ const Field kFields[] = {
      NOVA_COLOR_DIVIDER, nullptr, true, false, 0},
     {{"colors/connector", "颜色", "词块连接线", "可选；留空跟随右侧词块语义色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
      NOVA_COLOR_CONNECTOR, nullptr, true, false, 0},
+    {{"colors/border", "颜色", "底板描边", "可选；留空不描边", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_BORDER, nullptr, true, false, 0},
 };
 
 // 两种词块颜色在 CIE Lab 里的距离小于这个值，就算「太像」。
@@ -287,7 +308,8 @@ struct NovaUITheme {
   NovaUITheme() {
     for (int i = 0; i < NOVA_COLOR_COUNT; i++) {
       nova_ui_default_color(static_cast<NovaUIColor>(i), colors[i]);
-      color_set[i] = (i != NOVA_COLOR_PREEDIT && i != NOVA_COLOR_DIVIDER && i != NOVA_COLOR_CONNECTOR);
+      color_set[i] = (i != NOVA_COLOR_PREEDIT && i != NOVA_COLOR_DIVIDER && i != NOVA_COLOR_CONNECTOR &&
+                      i != NOVA_COLOR_BORDER);
     }
     text["name"] = "深色";
     text["author"] = "nova-ime";
@@ -297,6 +319,7 @@ struct NovaUITheme {
     text["font/mono"] = "";
     number["font/size"] = 15;
     number["font/preedit_size"] = 0;
+    text["font/chip_weight"] = "normal";
 
     text["layout/mode"] = "segmented";
     text["layout/backdrop"] = "auto";
@@ -306,6 +329,8 @@ struct NovaUITheme {
     number["layout/column_gap"] = 12;
     number["layout/row_height"] = 1.5;
     number["layout/chip_height"] = 1.6;
+    number["layout/alt_scale"] = 1;
+    text["layout/alt_columns"] = "active";
     number["layout/item_gap"] = 3;
     text["layout/candidate_direction"] = "vertical";
 
@@ -318,9 +343,12 @@ struct NovaUITheme {
     text["style/syllable_separator"] = "space";
     text["style/selected_char"] = "underline";
     text["style/preview_alt"] = "dashed";
+    text["style/share"] = "auto";
+    text["style/badge"] = "inline";
     text["style/candidate_container"] = "pills";
     text["style/highlight"] = "fill";
     text["style/label_format"] = "plain";
+    number["animation/duration"] = 0;
   }
 
   // 返回 false 时不改。
@@ -630,15 +658,20 @@ void FillResolvedThemeStyle(const NovaUITheme* theme, ResolvedThemeStyle* out) {
   if (backdrop == "panel") out->backdrop = NOVA_BACKDROP_PANEL;
   else if (backdrop == "main_row") out->backdrop = NOVA_BACKDROP_MAIN_ROW;
   else out->backdrop = NOVA_BACKDROP_AUTO;
-  out->preedit_position = t.at("layout/preedit_position") == "top" ? NOVA_PREEDIT_TOP : NOVA_PREEDIT_AUTO;
+  const std::string& position = t.at("layout/preedit_position");
+  if (position == "top") out->preedit_position = NOVA_PREEDIT_TOP;
+  else if (position == "chip") out->preedit_position = NOVA_PREEDIT_CHIP;
+  else out->preedit_position = NOVA_PREEDIT_AUTO;
   const std::string& connector = t.at("style/connector");
   if (connector == "line") out->connector = NOVA_CONNECTOR_LINE;
   else if (connector == "dot") out->connector = NOVA_CONNECTOR_DOT;
   else if (connector == "none") out->connector = NOVA_CONNECTOR_NONE;
+  else if (connector == "weight") out->connector = NOVA_CONNECTOR_WEIGHT;
   else out->connector = NOVA_CONNECTOR_BAR;
   const std::string& branch = t.at("style/branch");
   if (branch == "square") out->branch = NOVA_BRANCH_SQUARE;
   else if (branch == "none") out->branch = NOVA_BRANCH_NONE;
+  else if (branch == "curve") out->branch = NOVA_BRANCH_CURVE;
   else out->branch = NOVA_BRANCH_ROUNDED;
   out->divider = t.at("style/divider") == "line" ? NOVA_DIVIDER_LINE : NOVA_DIVIDER_NONE;
   const std::string& sep = t.at("style/syllable_separator");
@@ -648,6 +681,11 @@ void FillResolvedThemeStyle(const NovaUITheme* theme, ResolvedThemeStyle* out) {
   else out->syllable_separator = NOVA_SYLLABLE_SPACE;
   out->has_preedit_color = theme->color_set[NOVA_COLOR_PREEDIT];
   out->has_connector_color = theme->color_set[NOVA_COLOR_CONNECTOR];
+  out->chip_bold = t.at("font/chip_weight") == "bold";
+  out->show_share = t.at("style/share") == "on";
+  out->alts_everywhere = t.at("layout/alt_columns") == "all";
+  out->alt_scale = n.at("layout/alt_scale");
+  out->badge = t.at("style/badge") == "corner" ? NOVA_BADGE_CORNER : NOVA_BADGE_INLINE;
 }
 
 }  // namespace nova

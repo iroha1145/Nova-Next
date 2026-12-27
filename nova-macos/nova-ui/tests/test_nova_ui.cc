@@ -28,7 +28,7 @@ static int g_failures = 0, g_checks = 0;
 static double FakeMeasure(const char* text, NovaUIFont font, void*) {
   int chars = 0;
   for (const char* p = text; *p; p++) chars += (static_cast<unsigned char>(*p) & 0xC0) != 0x80;
-  static const double per[] = {10, 6, 5, 8};
+  static const double per[] = {10, 6, 5, 8, 11};
   return chars * per[font];
 }
 
@@ -628,7 +628,7 @@ static void TestLayoutLetters() {
   {
     // 全拼：letters 是拼音，块范围和光标是编码位置，按 letter_map 转换
     c.letters = "wo'ni";
-    int map[] = {0, 1, 2, 4, 5};
+    static const int map[] = {0, 1, 2, 4, 5};  // 后面几段还在用
     c.letter_map = map;
     c.letter_map_count = 5;
     c.cursor = 4;
@@ -1098,7 +1098,7 @@ static double FakeMeasureV2(const char* text, NovaUIFont font, double font_size,
   if (user) *static_cast<double*>(user) = font_size;
   int chars = 0;
   for (const char* p = text; *p; p++) chars += (static_cast<unsigned char>(*p) & 0xC0) != 0x80;
-  static const double per[] = {10, 6, 5, 8};
+  static const double per[] = {10, 6, 5, 8, 11};
   if (font == NOVA_FONT_LETTER && font_size > 0) return chars * std::round(font_size * 0.6);
   return chars * per[font];
 }
@@ -1599,7 +1599,296 @@ void TestAltLabelStart() {
   }
 }
 
+// ---- 曲线树（style/branch: curve）和过渡动画 ----
+
+// 一句话：蓝、紫（带编号的一列）、橙、绿、末尾还没拼成词的字母。
+static std::string CurveSentence(const char* second_flags = "0co") {
+  auto share = [](const char* text, int n) { return std::string(text) + US + std::to_string(n); };
+  return Line("0", 0, 4, "yige", share("一个", 97)) +
+         Line(second_flags, 4, 7, "ren", share("人", 38), {share("认", 47), share("任", 12), share("仁", 3)}) +
+         Line("0u", 7, 11, "dian", share("点", 34), {share("点", 34), share("电", 41), share("店", 17), share("典", 5)}) +
+         Line("1", 11, 13, "bu", "不", {share("部", 9)});
+}
+
+struct CurveLaid {
+  NovaUITree* tree;
+  NovaUIContent c;
+  NovaUILayout* layout;
+  const NovaUILayoutView* v;
+  const NovaUIRegions* r;
+  CurveLaid(const std::string& text, const char* letters, NovaUITheme* theme, double width = 900, bool upward = false,
+            int cursor = -1) {
+    tree = nova_ui_tree_parse(text.c_str());
+    c = ContentFromTree(tree);
+    c.letters = letters;
+    c.cursor = cursor >= 0 ? cursor : static_cast<int>(std::strlen(letters));
+    NovaUILayoutOptions opt = {0, 0, width, upward ? 1 : 0, 1.0};
+    layout = nova_ui_layout_create_v2(&c, theme, &opt, FakeMeasureV2, nullptr);
+    v = nova_ui_layout_view(layout);
+    r = nova_ui_layout_regions(layout);
+  }
+  ~CurveLaid() {
+    nova_ui_layout_free(layout);
+    nova_ui_tree_free(tree);
+  }
+  int Count(NovaUIActionKind action) const {
+    int n = 0;
+    for (int i = 0; i < v->hit_count; i++) n += v->hits[i].action == action;
+    return n;
+  }
+  const NovaUIRun* Run(const char* text) const {
+    for (int i = 0; i < v->run_count; i++)
+      if (!std::strcmp(v->runs[i].text, text)) return &v->runs[i];
+    return nullptr;
+  }
+};
+
+static NovaUITheme* CurveTheme() {
+  NovaUITheme* t = nova_ui_theme_new();
+  for (auto& kv : std::vector<std::pair<const char*, const char*>>{{"font/size", "13"}, {"font/chip_weight", "bold"},
+           {"layout/backdrop", "panel"}, {"layout/preedit_position", "chip"}, {"layout/alt_columns", "all"},
+           {"layout/alt_scale", "0.85"}, {"style/connector", "weight"}, {"style/branch", "curve"},
+           {"style/badge", "corner"}, {"style/share", "on"}, {"animation/duration", "240"}})
+    CHECK(nova_ui_theme_set(t, kv.first, kv.second));
+  return t;
+}
+
+static void TestCurveTree() {
+  NovaUITheme* theme = CurveTheme();
+  const char* letters = "yigerendianbuzh";
+  {
+    CurveLaid L(CurveSentence(), letters, theme);
+    // 带编号的一列给全，别的可疑块最多两个、跳过和首选一样的、不带编号；选过的词不挂备选。
+    CHECK(L.v->ribbon_count == 3 + 2);
+    CHECK(L.Count(NOVA_ACTION_PIN) == 3);
+    CHECK(L.Count(NOVA_ACTION_FOCUS) == 4 + 2);
+    CHECK(L.Run("电") && L.Run("店") && !L.Run("典") && !L.Run("部"));
+    CHECK(L.Run("3") && !L.Run("4"));
+    // 每个字母都点得到，包括末尾没拼成词的。
+    std::set<int> letters_hit;
+    for (int i = 0; i < L.v->hit_count; i++)
+      if (L.v->hits[i].action == NOVA_ACTION_LETTER) letters_hit.insert(L.v->hits[i].value);
+    CHECK(letters_hit.size() == std::strlen(letters) && *letters_hit.begin() == 1);
+    CHECK(L.Run("z") && L.Run("z")->color == NOVA_COLOR_DIM);
+    // 曲线从主线出发，落在备选格左边的正中；比例越大越粗、字越清楚。
+    for (int i = 0; i < L.v->ribbon_count; i++) {
+      const NovaUIRibbon& r = L.v->ribbons[i];
+      bool lands = false;
+      for (int j = 0; j < L.v->box_count; j++) {
+        const NovaUIRect& b = L.v->boxes[j].rect;
+        lands = lands || (L.v->boxes[j].color == NOVA_COLOR_ALT_FILL && std::fabs(b.x - r.x1) < 1e-9 &&
+                          std::fabs(b.y + b.height / 2 - r.y1) < 1e-9);
+      }
+      CHECK(lands && r.x0 < r.x1 && r.y0 < r.y1 && r.width > 0);
+      NovaUIPoint p[8];
+      nova_ui_ribbon_outline(&r, p);
+      CHECK_NEAR(p[4].y - p[3].y, r.width);
+      CHECK(p[0].x == r.x0 && p[7].x == r.x0);
+    }
+    CHECK(L.v->ribbons[0].width > L.v->ribbons[1].width && L.v->ribbons[0].fade < L.v->ribbons[1].fade);
+    CHECK(L.Run("认")->fade < L.Run("仁")->fade && L.Run("仁")->fade < 0.5);
+    // 首选粗体；圆标只在紫色的词上（✦ 一个），底板盖住全部内容。
+    CHECK(L.Run("人")->font == NOVA_FONT_CHIP && L.Run("认")->font == NOVA_FONT_BODY);
+    int badges = 0;
+    for (int i = 0; i < L.v->run_count; i++) badges += !std::strcmp(L.v->runs[i].text, "\xE2\x9C\xA6");
+    CHECK(badges == 1);
+    CHECK(L.r->has_backdrop && L.r->backdrop_rect.width == L.v->width && L.r->backdrop_rect.height == L.v->height);
+    for (int i = 0; i < L.v->box_count; i++) {
+      const NovaUIRect& b = L.v->boxes[i].rect;
+      CHECK(b.x >= 0 && b.y >= 0 && b.x + b.width <= L.v->width && b.y + b.height <= L.v->height);
+    }
+    // 同一次排版里 key 不重复。
+    std::set<unsigned long long> keys;
+    int keyed = 0;
+    auto add = [&](unsigned long long key) { keys.insert(key); keyed++; CHECK(key != 0); };
+    for (int i = 0; i < L.v->box_count; i++) add(L.v->boxes[i].key);
+    for (int i = 0; i < L.v->run_count; i++) add(L.v->runs[i].key);
+    for (int i = 0; i < L.v->link_count; i++) add(L.v->links[i].key);
+    for (int i = 0; i < L.v->ribbon_count; i++) add(L.v->ribbons[i].key);
+    CHECK(static_cast<int>(keys.size()) == keyed);
+  }
+  {
+    // 有焦点时只有焦点块带编号，别的可疑块照样挂着。
+    CurveLaid L(CurveSentence("0fcp1/2h2"), letters, theme, 900, false, 7);
+    CHECK(L.Count(NOVA_ACTION_PIN) == 3 && L.v->ribbon_count == 5);
+    CHECK(L.Run("\xE2\x80\xB9 1/2 \xE2\x80\xBA") != nullptr);
+    CHECK(L.Run("任")->color == NOVA_COLOR_CHIP_TEXT);  // ↓/↑ 换到的那一项
+  }
+  {
+    // 上下翻转后大小不变，词在下、备选在上，编号仍从上往下读。
+    CurveLaid down(CurveSentence(), letters, theme), up(CurveSentence(), letters, theme, 900, true);
+    CHECK_NEAR(down.v->width, up.v->width);
+    CHECK_NEAR(down.v->height, up.v->height);
+    CHECK(up.Run("人")->baseline > up.Run("仁")->baseline);
+    CHECK(up.Run("认")->baseline < up.Run("任")->baseline && up.Run("任")->baseline < up.Run("仁")->baseline);
+    CHECK(up.v->ribbons[0].y1 < up.v->ribbons[0].y0);
+  }
+  {
+    // 放不下就换行，不超宽。
+    CurveLaid wide(CurveSentence(), letters, theme), narrow(CurveSentence(), letters, theme, 150);
+    CHECK(narrow.v->width <= 150 && narrow.v->height > wide.v->height);
+    CHECK(narrow.v->hit_count == wide.v->hit_count);
+  }
+  {
+    // 只打了字母、还没有词。
+    CurveLaid L("", "zh", theme);
+    CHECK(L.Count(NOVA_ACTION_LETTER) == 2 && L.v->ribbon_count == 0 && L.r->has_backdrop);
+  }
+  nova_ui_theme_set(theme, "layout/alt_columns", "active");
+  nova_ui_theme_set(theme, "layout/preedit_position", "auto");
+  {
+    CurveLaid L(CurveSentence(), letters, theme);
+    CHECK(L.v->ribbon_count == 3 && L.Count(NOVA_ACTION_LETTER) == static_cast<int>(std::strlen(letters)));
+  }
+  NovaUILayoutOptions opt = {0, 0, 900, 0, 1.0};
+  CHECK(nova_ui_theme_full_height(theme, &opt) > CurveLaid(CurveSentence(), letters, theme).v->height);
+  nova_ui_theme_free(theme);
+}
+
+static const NovaUIRun* FindRun(const NovaUILayoutView* v, const char* text) {
+  for (int i = 0; i < v->run_count; i++)
+    if (!std::strcmp(v->runs[i].text, text)) return &v->runs[i];
+  return nullptr;
+}
+
+static void TestTween() {
+  NovaUITheme* theme = CurveTheme();
+  auto show = [](NovaUITween* t, const CurveLaid& L, double now, bool up = false, double ms = 240) {
+    nova_ui_tween_set(t, L.v, L.r->has_backdrop ? &L.r->backdrop_rect : nullptr, up, now, ms);
+  };
+  auto same = [](const NovaUILayoutView* a, const NovaUILayoutView* b) {
+    if (a->box_count != b->box_count || a->run_count != b->run_count || a->ribbon_count != b->ribbon_count) return false;
+    for (int i = 0; i < a->box_count; i++)
+      if (std::memcmp(&a->boxes[i].rect, &b->boxes[i].rect, sizeof(NovaUIRect)) || a->boxes[i].fade != b->boxes[i].fade ||
+          a->boxes[i].mix != b->boxes[i].mix) return false;
+    for (int i = 0; i < a->run_count; i++)
+      if (a->runs[i].x != b->runs[i].x || a->runs[i].fade != b->runs[i].fade) return false;
+    return true;
+  };
+  const char* letters = "yigerendianbu";
+  CurveLaid first(CurveSentence(), letters, theme), second(CurveSentence("1"), letters, theme);
+  NovaUITween* t = nova_ui_tween_new();
+
+  // 第一次出现不做过渡。
+  show(t, first, 0);
+  CHECK(!nova_ui_tween_running(t, 0) && same(nova_ui_tween_view(t, 0), first.v));
+
+  // 选了词：紫变绿，三个备选淡出，后面的词往左让。开头和旧画面一样，结束和新画面一样。
+  show(t, second, 1000);
+  CHECK(nova_ui_tween_running(t, 1000) && nova_ui_tween_running(t, 1239) && !nova_ui_tween_running(t, 1240));
+  const NovaUILayoutView* v = nova_ui_tween_view(t, 1000);
+  CHECK_NEAR(FindRun(v, "点")->x, first.Run("点")->x);
+  CHECK(FindRun(v, "认") && FindRun(v, "认")->fade == first.Run("认")->fade);
+  v = nova_ui_tween_view(t, 1040);
+  const double moving = FindRun(v, "点")->x;
+  CHECK(moving < first.Run("点")->x && moving > second.Run("点")->x);
+  const double leaving = FindRun(v, "认")->fade;
+  CHECK(leaving > first.Run("认")->fade && leaving < 1);
+  bool blending = false;
+  for (int i = 0; i < v->box_count; i++)
+    blending = blending || (v->boxes[i].color == NOVA_COLOR_GREEN && v->boxes[i].mix_color == NOVA_COLOR_PURPLE &&
+                            v->boxes[i].mix > 0 && v->boxes[i].mix < 1);
+  CHECK(blending);
+  // 点击始终落在新画面上。
+  CHECK(v->hits == second.v->hits && v->width == second.v->width);
+  // 窗口和底板先留着旧的大小，收完再缩。
+  double w = 0, h = 0;
+  nova_ui_tween_extent(t, 1040, &w, &h);
+  CHECK_NEAR(h, std::max(first.v->height, second.v->height));
+  CHECK_NEAR(w, std::max(first.v->width, second.v->width));
+  nova_ui_tween_extent(t, 1240, &w, &h);
+  CHECK(w == second.v->width && h == second.v->height);
+
+  // 中途又变回去：从当前位置接着走，不跳；淡出到一半的备选重新亮起来。
+  show(t, first, 1040);
+  v = nova_ui_tween_view(t, 1040);
+  CHECK_NEAR(FindRun(v, "点")->x, moving);
+  CHECK_NEAR(FindRun(v, "认")->fade, leaving);
+  NovaUIRect card{};
+  for (double now = 1040; now <= 1300; now += 20) {
+    v = nova_ui_tween_view(t, now);
+    CHECK(nova_ui_tween_backdrop(t, &card));
+    for (int i = 0; i < first.v->run_count; i++) {
+      const NovaUIRun* run = FindRun(v, first.v->runs[i].text);
+      CHECK(run && run->baseline <= card.y + card.height && run->x <= card.x + card.width);
+    }
+  }
+  CHECK(same(v, first.v));
+
+  // 面板在光标上方：下边不动，词在屏幕上的高度不变（坐标从面板左上角算，窗口按 extent 贴着下边）。
+  CurveLaid tall(CurveSentence("0fc"), letters, theme, 900, true, 7), low(CurveSentence("1"), letters, theme, 900, true);
+  CHECK(tall.v->height > low.v->height);
+  nova_ui_tween_reset(t);
+  show(t, tall, 2000, true);
+  show(t, low, 2100, true);
+  v = nova_ui_tween_view(t, 2110);
+  CHECK_NEAR(FindRun(v, "一个")->baseline, low.Run("一个")->baseline);
+  CHECK_NEAR(low.v->height - low.Run("一个")->baseline, tall.v->height - tall.Run("一个")->baseline);
+  CHECK_NEAR(FindRun(v, "认")->baseline - low.v->height, tall.Run("认")->baseline - tall.v->height);
+
+  // 旧排版释放之后还在淡出的字仍然读得到。
+  {
+    auto* gone = new CurveLaid(CurveSentence(), letters, theme);
+    show(t, *gone, 3000);
+    show(t, second, 3100);
+    delete gone;
+    v = nova_ui_tween_view(t, 3110);
+    CHECK(FindRun(v, "仁") != nullptr);
+  }
+
+  // 同一列里两个备选文字一样：同一画面再排一次，谁都不会重新淡入。
+  const std::string twins = Line("0co", 0, 3, "ren", "人", {"认", "认"});
+  CurveLaid a(twins, "ren", theme), b(twins, "ren", theme);
+  nova_ui_tween_reset(t);
+  show(t, a, 4000);
+  show(t, b, 4100);
+  CHECK(same(nova_ui_tween_view(t, 4100), b.v));
+
+  // 时长为 0，或者换成普通列表：立刻换。
+  show(t, first, 5000, false, 0);
+  CHECK(!nova_ui_tween_running(t, 5000) && same(nova_ui_tween_view(t, 5000), first.v));
+  NovaUICandidate item = {"1", "你好", ""};
+  NovaUIContent list = {};
+  list.preedit = "nihao";
+  list.sel_location = -1;
+  list.candidates = &item;
+  list.candidate_count = 1;
+  NovaUILayoutOptions opt = {0, 0, 900, 0, 1.0};
+  NovaUILayout* plain = nova_ui_layout_create_v2(&list, theme, &opt, FakeMeasureV2, nullptr);
+  nova_ui_tween_set(t, nova_ui_layout_view(plain), nullptr, 0, 5100, 240);
+  CHECK(!nova_ui_tween_running(t, 5100) && same(nova_ui_tween_view(t, 5100), nova_ui_layout_view(plain)));
+  show(t, first, 5200);
+  CHECK(!nova_ui_tween_running(t, 5200));
+  nova_ui_tween_free(t);
+  nova_ui_layout_free(plain);
+  nova_ui_theme_free(theme);
+}
+
+// 自带的主题：没有读不懂的行，字都看得清，颜色分得开。
+static void TestBundledThemes() {
+  const std::filesystem::path dir = std::filesystem::path(__FILE__).parent_path().parent_path() / "themes";
+  NovaUIThemeList* list = nova_ui_theme_list(dir.string().c_str(), nullptr);
+  int n = 0, curves = 0;
+  const NovaUIThemeEntry* e = nova_ui_theme_list_entries(list, &n);
+  CHECK(n >= 6);
+  for (int i = 0; i < n; i++) {
+    NovaUITheme* t = nova_ui_theme_load(e[i].path);
+    CHECK_STR(nova_ui_theme_problems(t), "");
+    if (std::string(nova_ui_theme_get(t, "style/branch")) == "curve") {
+      curves++;
+      CHECK_STR(nova_ui_theme_check(t), "");
+      CHECK(nova_ui_theme_has_color(t, NOVA_COLOR_BORDER));
+    }
+    nova_ui_theme_free(t);
+  }
+  CHECK(curves == 2);
+  nova_ui_theme_list_free(list);
+}
+
 int main() {
+  TestCurveTree();
+  TestTween();
+  TestBundledThemes();
   TestParse();
   TestPalette();
   TestAssemble();

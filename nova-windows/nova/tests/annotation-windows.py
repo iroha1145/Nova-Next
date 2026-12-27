@@ -75,7 +75,7 @@ set "TEMP=%NOVA_ROOT%\scratch"
 set "TMP=%TEMP%"
 echo [test] == nova-ui
 cd /d "%NOVA_ROOT%\nova-macos\nova-ui"
-cl /nologo /utf-8 /EHsc /std:c++17 /DNOMINMAX tests\test_nova_ui.cc src\layout.cc src\model.cc src\skin_plan.cc src\theme.cc /Fe:ui.exe || exit /b 1
+cl /nologo /utf-8 /EHsc /std:c++17 /DNOMINMAX tests\test_nova_ui.cc src\layout.cc src\model.cc src\skin_plan.cc src\theme.cc src\tween.cc /Fe:ui.exe || exit /b 1
 ui.exe || exit /b 1
 cd /d "%NOVA_ROOT%"
 echo [test] == compile replay driver

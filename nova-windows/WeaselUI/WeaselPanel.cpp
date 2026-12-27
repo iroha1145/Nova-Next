@@ -180,6 +180,7 @@ void WeaselPanel::_ClearTimers() {
   _EndSkinGap();
   if (!m_hWnd)
     return;
+  ::KillTimer(m_hWnd, NOVA_ANIM_TIMER);
   if (m_clickTimer) {
     ::KillTimer(m_hWnd, AUTOREV_TIMER);
     m_clickTimer = 0;
@@ -742,6 +743,7 @@ NovaRenderer::Style WeaselPanel::_NovaStyle() const {
   st.inline_preedit = m_style.inline_preedit;
   st.theme = nova_theme::current(&st.theme_path);
   st.skin_window = m_hWnd;
+  st.animate = true;
   return st;
 }
 
@@ -855,19 +857,51 @@ void WeaselPanel::_RefreshNova(bool skin_ready) {
     m_nova_hover = -1;
   m_nova_pressed = -1;
   IDWriteFactory* dwrite = m_pD2D->m_pWriteFactory.Get();
-  const bool shown =
-      m_nova.Build(dwrite, m_ctx, style, m_nova_max_width, m_nova_upward);
+  m_nova.Build(dwrite, m_ctx, style, m_nova_max_width, m_nova_upward);
+  m_nova_work = work;
+  if (!_PlaceNova())
+    return;
+  if (m_nova.Animating())
+    ::SetTimer(m_hWnd, NOVA_ANIM_TIMER, USER_TIMER_MINIMUM, nullptr);
+  RedrawWindow();
+}
+
+// WM_TIMER while the tree moves from one layout to the next. When it is done,
+// give back the room that was kept for the previous, larger layout.
+void WeaselPanel::_StepNovaAnimation() {
+  if (m_nova_active && m_nova.Animating()) {
+    RedrawWindow();
+    return;
+  }
+  ::KillTimer(m_hWnd, NOVA_ANIM_TIMER);
+  if (!m_nova_active || !m_pD2D || m_in_refresh)
+    return;
+  if (m_nova.SettleTransition()) {
+    const auto caller = ThreadDpiAwarenessScope::Current();
+    ThreadDpiAwarenessScope dpi(caller == m_nova_anchor_dpi ? nullptr
+                                                            : m_nova_anchor_dpi);
+    if (!_PlaceNova())
+      return;
+  }
+  RedrawWindow();
+}
+
+// Size and position the window for the current layout. The caller has switched
+// to the anchor's DPI context.
+bool WeaselPanel::_PlaceNova() {
+  const RECT& work = m_nova_work;
+  const double scale = m_pD2D->m_dpiScaleLayout;
   // Anchor the original content first. Only decorative margins can be
   // clipped at the work area, even when the tree opens above the caret.
-  CSize size(1, 1);
-  if (shown) {
-    size.cx =
-        (std::max<int>)(1, (int)std::ceil(m_nova.content_width() * scale));
-    size.cy =
-        (std::max<int>)(1, (int)std::ceil(m_nova.content_height() * scale));
-  }
+  // Without a skin, width() also covers what a transition is fading out.
+  const bool skin = m_nova.has_skin();
+  const double width = skin ? m_nova.content_width() : m_nova.width();
+  const double height = skin ? m_nova.content_height() : m_nova.height();
+  CSize size((std::max<int>)(1, (int)std::ceil(width * scale)),
+             (std::max<int>)(1, (int)std::ceil(height * scale)));
   int x = m_nova_left;
-  int y = m_nova_upward ? m_inputPos.top - 2 - size.cy : m_inputPos.bottom - 4;
+  int y = m_nova_upward ? m_inputPos.top - 2 - size.cy
+                        : m_inputPos.bottom + (m_nova.has_backdrop() ? 2 : -4);
   if (y + size.cy > work.bottom)
     y = work.bottom - size.cy;
   if (y < work.top)
@@ -898,10 +932,10 @@ void WeaselPanel::_RefreshNova(bool skin_ready) {
       m_nova.FitMargins(0, 0, 0, 0);
   }
   if (!_ResizeWindowTo(size))
-    return;
+    return false;
   SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0,
                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
-  RedrawWindow();
+  return true;
 }
 
 void WeaselPanel::_NovaPerform(int hit_index) {
@@ -2290,6 +2324,9 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
         m_autoHideTimer = 0;
         // hide the panel on auto-hide
         ShowWindow(SW_HIDE);
+        return 0;
+      } else if (wParam == NOVA_ANIM_TIMER) {
+        _StepNovaAnimation();
         return 0;
       } else if (wParam == SKIN_GAP_TIMER) {
         if (m_skinDeadline)

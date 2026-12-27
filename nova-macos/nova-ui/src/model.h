@@ -46,6 +46,11 @@ struct ResolvedThemeStyle {
   NovaUISyllableSeparator syllable_separator = NOVA_SYLLABLE_SPACE;
   bool has_preedit_color = false;
   bool has_connector_color = false;
+  bool chip_bold = false;
+  bool show_share = false;   // 主题要求显示词频比例；用户设置打开时也显示
+  bool alts_everywhere = false;  // 每个橙、紫的词下面都挂备选
+  double alt_scale = 1;
+  NovaUIBadgeStyle badge = NOVA_BADGE_INLINE;
 };
 
 void FillResolvedThemeStyle(const NovaUITheme* theme, ResolvedThemeStyle* out);
